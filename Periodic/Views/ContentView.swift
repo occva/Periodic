@@ -4,6 +4,7 @@ struct ContentView: View {
     @Environment(AppServices.self) private var services
     @Environment(AppWindowRouter.self) private var windowRouter
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
     @SceneStorage("window.instanceID") private var windowIDText = UUID().uuidString
     @SceneStorage("window.destination") private var destinationID = AppDestination.dashboard.rawValue
     @SceneStorage("window.sidebarVisible") private var sidebarVisible = true
@@ -47,6 +48,10 @@ struct ContentView: View {
                     }
                 }
         }
+        .animation(
+            accessibilityReduceMotion ? nil : .easeInOut(duration: 0.18),
+            value: sidebarVisible
+        )
         .frame(minWidth: 960, minHeight: 640)
         .background {
             WindowRegistrationView(windowID: windowID, router: windowRouter)

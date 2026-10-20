@@ -169,10 +169,11 @@ struct TemplateLibraryView: View {
     }
 
     private var sidebar: some View {
-        TemplateLibrarySidebar(
+        let resolvedBuiltinTemplates = builtinTemplates
+        return TemplateLibrarySidebar(
             selection: $selection,
-            allTemplates: allTemplates,
-            builtinTemplates: builtinTemplates,
+            allTemplates: resolvedBuiltinTemplates + userTemplates,
+            builtinTemplates: resolvedBuiltinTemplates,
             userTemplates: userTemplates,
             customCategories: customCategories,
             onEditCategory: { category in
@@ -218,7 +219,8 @@ struct TemplateLibraryView: View {
 
     @ViewBuilder
     private var content: some View {
-        if filteredTemplates.isEmpty {
+        let templates = filteredTemplates
+        if templates.isEmpty {
             ContentUnavailableView {
                 Label(emptyStateTitle, systemImage: "square.grid.2x2")
             } description: {
@@ -235,13 +237,13 @@ struct TemplateLibraryView: View {
                     GlassEffectContainer(spacing: 12) {
                         LazyVStack(alignment: .leading, spacing: 20) {
                             ForEach(templateGroups) { group in
-                                let templates = filteredTemplates.filter(group.includes)
-                                if !templates.isEmpty {
+                                let groupTemplates = templates.filter(group.includes)
+                                if !groupTemplates.isEmpty {
                                     VStack(alignment: .leading, spacing: 10) {
                                         Text(group.title)
                                             .font(.headline)
                                         LazyVGrid(columns: columns, spacing: 12) {
-                                            ForEach(templates) { template in
+                                            ForEach(groupTemplates) { template in
                                                 templateCard(template)
                                             }
                                         }
@@ -261,11 +263,14 @@ struct TemplateLibraryView: View {
                 ScrollView {
                     GlassEffectContainer(spacing: 12) {
                         LazyVGrid(columns: columns, spacing: 12) {
-                            ForEach(filteredTemplates) { template in
+                            ForEach(templates) { template in
                                 templateCard(template)
                             }
                         }
-                        .frame(width: ungroupedGridWidth(availableWidth: availableWidth))
+                        .frame(width: ungroupedGridWidth(
+                            availableWidth: availableWidth,
+                            templateCount: templates.count
+                        ))
                     }
                     .frame(width: availableWidth, alignment: .top)
                     .padding(contentPadding)
@@ -278,7 +283,10 @@ struct TemplateLibraryView: View {
         max(proxy.size.width - contentPadding * 2, 0)
     }
 
-    private func ungroupedGridWidth(availableWidth: CGFloat) -> CGFloat {
+    private func ungroupedGridWidth(
+        availableWidth: CGFloat,
+        templateCount: Int
+    ) -> CGFloat {
         let minimumCardWidth: CGFloat = 190
         let maximumCardWidth: CGFloat = 280
         let spacing: CGFloat = 12
@@ -286,7 +294,7 @@ struct TemplateLibraryView: View {
             1,
             Int((availableWidth + spacing) / (minimumCardWidth + spacing))
         )
-        let visibleColumnCount = min(availableColumnCount, filteredTemplates.count)
+        let visibleColumnCount = min(availableColumnCount, templateCount)
         let contentWidth = CGFloat(visibleColumnCount) * maximumCardWidth
             + CGFloat(max(visibleColumnCount - 1, 0)) * spacing
         return min(availableWidth, contentWidth)

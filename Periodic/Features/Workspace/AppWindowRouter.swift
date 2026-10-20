@@ -23,6 +23,7 @@ final class AppWindowRouter {
     private var windows: [UUID: WeakWindow] = [:]
     private var routes: [UUID: MainWindowRoute] = [:]
     private var pendingNewWindowRoute: MainWindowRoute?
+    private var isMenuBarAvailable = true
     private(set) var routeRevision = 0
 
     func register(window: NSWindow, id: UUID) {
@@ -38,6 +39,26 @@ final class AppWindowRouter {
         guard windows[id]?.value === window else { return }
         windows[id] = nil
         routes[id] = nil
+    }
+
+    func setMenuBarAvailable(_ isAvailable: Bool) {
+        guard isMenuBarAvailable != isAvailable else { return }
+        isMenuBarAvailable = isAvailable
+        if !isAvailable {
+            setActivationPolicy(.regular)
+        }
+    }
+
+    /// Hides a registered main window while keeping its SwiftUI scene state alive.
+    /// Returns false when the menu bar cannot provide a path back to the app.
+    @discardableResult
+    func hideToMenuBar(_ window: NSWindow) -> Bool {
+        guard isMenuBarAvailable else { return false }
+        window.orderOut(nil)
+        if !hasVisibleMainWindow {
+            setActivationPolicy(.accessory)
+        }
+        return true
     }
 
     /// Returns true when an existing main window accepted the route.
@@ -60,6 +81,7 @@ final class AppWindowRouter {
     }
 
     func activateApplication() {
+        setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
     }
 
@@ -91,11 +113,22 @@ final class AppWindowRouter {
         }
     }
 
+    private var hasVisibleMainWindow: Bool {
+        windows.values.contains { $0.value?.isVisible == true }
+    }
+
     private func activate(_ window: NSWindow) {
         if window.isMiniaturized {
             window.deminiaturize(nil)
         }
         window.makeKeyAndOrderFront(nil)
         activateApplication()
+    }
+
+    private func setActivationPolicy(_ policy: NSApplication.ActivationPolicy) {
+        guard NSApp.setActivationPolicy(policy) else {
+            AppLog.lifecycle.error("Unable to change application activation policy")
+            return
+        }
     }
 }

@@ -73,7 +73,29 @@ struct ServiceIconView: View {
             }
     }
 
+    @MainActor
     private func bundledImage(named resourceName: String) -> NSImage? {
+        BundledServiceIconCache.shared.image(named: resourceName)
+    }
+}
+
+@MainActor
+private final class BundledServiceIconCache {
+    static let shared = BundledServiceIconCache()
+
+    private let images: NSCache<NSString, NSImage>
+
+    private init() {
+        images = NSCache<NSString, NSImage>()
+        images.countLimit = 96
+    }
+
+    func image(named resourceName: String) -> NSImage? {
+        let cacheKey = resourceName as NSString
+        if let image = images.object(forKey: cacheKey) {
+            return image
+        }
+
         let resource = resourceName as NSString
         let basename = resource.deletingPathExtension
         let fileExtension = resource.pathExtension
@@ -82,8 +104,9 @@ struct ServiceIconView: View {
             withExtension: fileExtension,
             subdirectory: "BuiltinTemplateIcons"
         ) ?? Bundle.main.url(forResource: basename, withExtension: fileExtension)
-        guard let url else { return nil }
-        return NSImage(contentsOf: url)
+        guard let url, let image = NSImage(contentsOf: url) else { return nil }
+        images.setObject(image, forKey: cacheKey)
+        return image
     }
 }
 

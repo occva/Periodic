@@ -2,6 +2,7 @@ import SwiftUI
 
 struct DetailView: View {
     @Environment(AppServices.self) private var services
+    @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
 
     let destination: AppDestination
     let session: WindowSession
@@ -26,6 +27,12 @@ struct DetailView: View {
                 }
             }
         }
+        .id(destination)
+        .transition(accessibilityReduceMotion ? .identity : .opacity)
+        .animation(
+            accessibilityReduceMotion ? nil : .easeOut(duration: 0.14),
+            value: destination
+        )
         .navigationTitle(destination.title)
         .toolbar {
             ToolbarSpacer(.fixed, placement: .primaryAction)

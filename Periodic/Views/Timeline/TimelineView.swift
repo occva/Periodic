@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct TimelineView: View {
+    @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
     @Bindable var session: WindowSession
     @AppStorage(PreferenceKey.timelineSortField) private var timelineSortFieldRaw =
         TimelinePreferences.defaultSortField.rawValue
@@ -46,9 +47,7 @@ struct TimelineView: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 12) {
                 Button {
-                    withAnimation(.snappy) {
-                        isUpcomingExpanded.toggle()
-                    }
+                    toggleUpcomingSection()
                 } label: {
                     HStack(spacing: 8) {
                         Label("即将到期", systemImage: "clock.badge.exclamationmark")
@@ -151,6 +150,16 @@ struct TimelineView: View {
             }
         }
         .overlay(alignment: .top) { Divider() }
+    }
+
+    private func toggleUpcomingSection() {
+        guard !accessibilityReduceMotion else {
+            isUpcomingExpanded.toggle()
+            return
+        }
+        withAnimation(.snappy(duration: 0.22)) {
+            isUpcomingExpanded.toggle()
+        }
     }
 
     private var horizonPicker: some View {
