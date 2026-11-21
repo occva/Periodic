@@ -98,6 +98,7 @@ actor TemplateStore: ModelActor {
                 guard input.expectedRevision == nil else { throw StoreError.notFound }
                 modelContext.insert(ServiceTemplateRecord(input: input, aliasesData: aliasesData))
             }
+            try DatasetRevisionPersistence.increment(in: modelContext)
             try modelContext.save()
         } catch {
             modelContext.rollback()
@@ -115,6 +116,7 @@ actor TemplateStore: ModelActor {
                 throw StoreError.revisionConflict
             }
             modelContext.delete(record)
+            try DatasetRevisionPersistence.increment(in: modelContext)
             try modelContext.save()
         } catch {
             modelContext.rollback()

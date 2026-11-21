@@ -2,7 +2,7 @@ import Foundation
 
 struct DataPackageManifest: Codable, Equatable, Sendable {
     static let currentFormat = "periodic-data-package"
-    static let currentVersion = 5
+    static let currentVersion = 6
 
     let format: String
     let formatVersion: Int
@@ -313,12 +313,15 @@ struct DataPackagePeriod: Codable, Equatable, Sendable, Identifiable {
     let cycleMonths: Int?
     let start: LocalDate
     let end: LocalDate?
-    let amountMinor: Int64
-    let currency: CurrencyCode
-    let currencyScale: Int
+    let amountMinor: Int64?
+    let currency: CurrencyCode?
+    let currencyScale: Int?
     let source: SubscriptionPeriodSource
     let createdAt: Date
     var sharing: SubscriptionSharingPlan? = nil
+    var note: String? = nil
+    var revision: Int64? = nil
+    var updatedAt: Date? = nil
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.sharing == rhs.sharing
@@ -332,7 +335,10 @@ struct DataPackagePeriod: Codable, Equatable, Sendable, Identifiable {
             && lhs.currency == rhs.currency
             && lhs.currencyScale == rhs.currencyScale
             && lhs.source == rhs.source
+            && lhs.normalizedNote == rhs.normalizedNote
     }
+
+    private var normalizedNote: String { note ?? "" }
 }
 
 struct DataPackageTemplate: Codable, Equatable, Sendable, Identifiable {
@@ -399,6 +405,7 @@ struct DataPackageBuiltinCategoryAssignment: Codable, Equatable, Sendable, Ident
     let category: ServiceCategory
     let customCategoryID: UUID?
     let updatedAt: Date
+    var revision: Int64? = nil
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.templateKey == rhs.templateKey

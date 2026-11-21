@@ -28,8 +28,10 @@ struct SubscriptionSharingPeriodDraft {
         var period = SubscriptionPeriodDraft(subscription: subscription)
         if let previous {
             period.kind = SubscriptionPeriodKind(period: previous)
-            period.amountText = previous.money.inputText
-            period.currency = previous.money.currency
+            if let money = previous.money {
+                period.amountText = money.inputText
+                period.currency = money.currency
+            }
         }
         if period.kind == .lifetime {
             period.startDate = referenceDate.date()
@@ -114,6 +116,7 @@ struct SubscriptionSharingPeriodDraft {
                 end: base.end,
                 money: preview.money,
                 sharing: preview.plan,
+                note: base.note,
                 source: base.source
             ),
             expectedSubscriptionRevision: expectedRevision
@@ -131,6 +134,7 @@ struct SubscriptionSharingPeriodDraft {
             start: base.start,
             end: base.end,
             money: preview.money,
+            note: base.note,
             sharingUpdate: .replace(preview.plan)
         )
     }

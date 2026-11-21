@@ -203,6 +203,22 @@ struct DataExchangeTests {
         }
     }
 
+    @Test func unknownPeriodQuoteRequiresVersionSix() throws {
+        var snapshot = makeSnapshot()
+        let period = try #require(snapshot.periods.first)
+        snapshot.periods[0] = DataPackagePeriod(
+            recordVersion: period.recordVersion, id: period.id, subscriptionID: period.subscriptionID,
+            billingKind: period.billingKind, cycleMonths: period.cycleMonths,
+            start: period.start, end: period.end, amountMinor: nil, currency: nil, currencyScale: nil,
+            source: period.source, createdAt: period.createdAt, note: "Unknown quote"
+        )
+        let encoded = try DataPackageCodec.encode(snapshot: snapshot, assets: [:])
+        let decoded = try DataPackageCodec.decode(fileWrapper: DataPackageCodec.fileWrapper(for: encoded))
+        #expect(decoded.manifest.formatVersion == 6)
+        #expect(decoded.manifest.minimumReaderVersion == 6)
+        #expect(decoded.snapshot.periods == snapshot.periods)
+    }
+
     @Test func renewalPaymentWithoutCoverageSnapshotIsRejected() throws {
         var snapshot = makeSnapshot()
         let payment = try #require(snapshot.payments.first)
@@ -646,7 +662,7 @@ struct DataExchangeTests {
         _ = try await subscriptionStore.create(input)
         let original = try await subscriptionStore.fetchDetail(for: input.id)
         var imported = try await exchangeStore.snapshot()
-        let extraPeriod = DataPackagePeriod(
+        var extraPeriod = DataPackagePeriod(
             recordVersion: 1,
             id: UUID(),
             subscriptionID: input.id,
@@ -660,6 +676,7 @@ struct DataExchangeTests {
             source: .manual,
             createdAt: Date()
         )
+        extraPeriod.revision = .max
         imported.periods.append(extraPeriod)
         _ = try await exchangeStore.execute(
             imported: imported,
@@ -668,6 +685,7 @@ struct DataExchangeTests {
         )
         let afterPeriodImport = try await subscriptionStore.fetchDetail(for: input.id)
         #expect(afterPeriodImport.periods.count == original.periods.count + 1)
+        #expect(afterPeriodImport.periods.first { $0.id == extraPeriod.id }?.revision == 1)
         #expect(afterPeriodImport.subscription.revision == original.subscription.revision + 1)
 
         let payment = DataPackagePayment(
@@ -978,6 +996,7 @@ struct DataExchangeTests {
                 ServiceTemplateRecord.self,
                 TemplateCategoryRecord.self,
                 BuiltinTemplateCategoryAssignmentRecord.self,
+                DatasetMetadataRecord.self,
             ]),
             inMemory: true
         )

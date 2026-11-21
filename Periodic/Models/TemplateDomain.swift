@@ -175,6 +175,18 @@ struct TemplateCategoryInput: Sendable {
     let name: String
 }
 
+struct TemplateCategoryDeletionImpact: Codable, Equatable, Sendable {
+    let templateRevisions: [UUID: Int64]
+    let builtinAssignmentRevisions: [String: Int64]
+}
+
+struct BuiltinTemplateCategoryAssignmentDTO: Hashable, Sendable {
+    let templateKey: String
+    let assignment: TemplateCategoryAssignment
+    let revision: Int64
+    let updatedAt: Date
+}
+
 struct AppleIconSearchResult: Identifiable, Hashable, Sendable {
     let id: Int64
     let name: String

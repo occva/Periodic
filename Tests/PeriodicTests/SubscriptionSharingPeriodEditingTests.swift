@@ -5,6 +5,28 @@ import Testing
 @testable import Periodic
 
 struct SubscriptionSharingPeriodEditingTests {
+    @MainActor
+    @Test func sharingEditsKeepStoredPeriodNoteAndSource() async throws {
+        let (store, subscription) = try await storedSubscription()
+        let initial = try #require(try await store.fetchPeriods(for: subscription.id).first)
+        try await store.updatePeriod(.init(
+            original: initial, expectedSubscriptionRevision: 1,
+            billingKind: initial.billingKind, cycleMonths: initial.cycleMonths,
+            start: initial.start, end: initial.end, money: initial.money,
+            note: "本期备注\n不能被拼车编辑清除"
+        ))
+        let noted = try #require(try await store.fetchPeriods(for: subscription.id).first)
+        var draft = try SubscriptionSharingPeriodDraft(period: noted, expectedRevision: 2)
+        draft.sharing.setMemberCount(4)
+        let update = try draft.updateInput()
+        #expect(update.note == noted.note)
+        try await store.updatePeriod(update)
+        let saved = try #require(try await store.fetchPeriods(for: subscription.id).first)
+        #expect(saved.note == noted.note)
+        #expect(saved.source == noted.source)
+        #expect(saved.sharing?.memberCount == 4)
+    }
+
     @Test(arguments: [
         ("2026-10-01", "2026-10-31", "2026-11-01", "2026-11-30"),
         ("2024-01-01", "2024-01-31", "2024-02-01", "2024-02-29"),
@@ -79,7 +101,8 @@ struct SubscriptionSharingPeriodEditingTests {
         draft.sharing.setMemberCount(4)
         draft.period.amountText = "15.00"
         let input = try draft.updateInput()
-        guard case .replace(let updated) = input.sharingUpdate else {
+        guard case .replace(let replacement) = input.sharingUpdate,
+              let updated = replacement else {
             Issue.record("本期编辑必须带有独立拼车快照")
             return
         }
@@ -274,7 +297,8 @@ struct SubscriptionSharingPeriodEditingTests {
         #expect(nextSession !== session)
         amount.wrappedValue = "91"
         startDate.wrappedValue = try LocalDate(iso8601Text: "2026-10-15").date()
-        #expect(nextSession.draft.period.amountText == original.money.inputText)
+        let originalAmountText = try #require(original.money).inputText
+        #expect(nextSession.draft.period.amountText == originalAmountText)
         #expect(nextSession.draft.period.startDate == original.start.date())
         #expect(nextSession.draft.sharing.memberCount == 5)
         #expect(nextSession.draft.expectedRevision == 2)
@@ -327,7 +351,8 @@ struct SubscriptionSharingPeriodEditingTests {
         #expect(nextSession !== session)
         #expect(savedMoney == Money(minorUnits: 3_500, currency: .cny))
         #expect(savedPlan?.memberCount == 5)
-        #expect(nextSession.draft.period.amountText == original.money.inputText)
+        let originalAmountText = try #require(original.money).inputText
+        #expect(nextSession.draft.period.amountText == originalAmountText)
         #expect(nextSession.draft.sharing.memberCount == 5)
     }
 
@@ -471,7 +496,7 @@ struct SubscriptionSharingPeriodEditingTests {
         role: SubscriptionSharingRole = .organizer
     ) async throws -> (SubscriptionStore, SubscriptionDTO) {
         let container = try PersistenceController().makeContainer(
-            schema: Schema(versionedSchema: AppSchemaV6.self), inMemory: true
+            schema: Schema(versionedSchema: AppSchemaV7.self), inMemory: true
         )
         let containerDatabase = DatabaseSession(modelContainer: container)
         let store = SubscriptionStore(database: containerDatabase)

@@ -43,10 +43,10 @@ struct SubscriptionPeriodHistoryView: View {
                         SubscriptionSharingSectionDivider()
                             .padding(.horizontal, 28)
 
-                        if let plan = period.sharing {
+                        if let plan = period.sharing, let money = period.money {
                             SubscriptionSharingView(
                                 plan: plan,
-                                myMoney: period.money,
+                                myMoney: money,
                                 presentationStyle: .periodSheet
                             )
                         }
@@ -125,7 +125,7 @@ struct SubscriptionPeriodHistoryView: View {
                     moneyEditor
                 } else {
                     editableText(
-                        row.period?.money.displayText(style: currencyDisplayStyle) ?? "—",
+                        row.period?.money?.displayText(style: currencyDisplayStyle) ?? "—",
                         row: row
                     )
                     .monospacedDigit()

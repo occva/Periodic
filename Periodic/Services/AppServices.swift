@@ -18,22 +18,54 @@ final class AppServices {
     let subscriptionNotifications: SubscriptionNotificationService
     let dataExchange: DataExchangeService?
     let builtinTemplateCategoryStore: BuiltinTemplateCategoryStore?
+    let datasetMetadataStore: DatasetMetadataStore?
+    let mcpProposals: MCPProposalRegistry
     let builtinTemplates: BuiltinTemplateCatalog?
     let modelContainer: ModelContainer?
+    @ObservationIgnored lazy var subscriptionMutations = SubscriptionMutationService(
+        services: self
+    )
+    @ObservationIgnored lazy var templateMutations = TemplateMutationService(services: self)
+    @ObservationIgnored lazy var automationQueries = PeriodicAutomationQueryService(
+        services: self
+    )
+    let mcpAuthorization: MCPAuthorizationService
+    let mcpOAuth: MCPOAuthService
+    @ObservationIgnored lazy var mcpQueries = MCPQueryService(services: self)
+    @ObservationIgnored lazy var mcpMutations = MCPMutationCoordinator(services: self)
+    @ObservationIgnored lazy var mcpServer = MCPServerController(
+        services: self,
+        defaults: defaults
+    )
     private(set) var initializationError: PresentedError?
     private(set) var builtinTemplateError: PresentedError?
     private(set) var subscriptionDataVersion = 0
     private(set) var templateDataVersion = 0
     private var didPrepareDevelopmentData = false
     private let defaults: UserDefaults
+    @ObservationIgnored private var requestedNotificationReconciliation = 0
+    @ObservationIgnored private var completedNotificationReconciliation = 0
+    @ObservationIgnored private var notificationReconciliationTask: Task<Void, Never>?
+    @ObservationIgnored private var notificationReconciliationReferenceDate = LocalDate.today
+    @ObservationIgnored private var notificationReconciliationTail: Task<Void, Never>?
+    @ObservationIgnored private var notificationReconciliationSequence = 0
+    @ObservationIgnored private let notificationReconciliationHandler:
+        (@MainActor ([SubscriptionDTO], LocalDate) async -> Void)?
     private let usesPersistentStore: Bool
+    var datasetID: UUID { AppPreferenceValues.datasetID(in: defaults) }
+    var exchangeRateBaseCurrency: CurrencyCode {
+        defaults.string(forKey: PreferenceKey.exchangeRateBaseCurrency)
+            .flatMap(CurrencyCode.init(rawValue:)) ?? .cny
+    }
+
 
     init(
         persistence: PersistenceController = PersistenceController(),
         inMemory: Bool? = nil,
         appleIconCache: AppleIconCache? = nil,
         paymentAttachmentStore: PaymentAttachmentStore? = nil,
-        defaults: UserDefaults = .standard
+        defaults: UserDefaults = .standard,
+        notificationReconciliationHandler: (@MainActor ([SubscriptionDTO], LocalDate) async -> Void)? = nil
     ) {
         let processArguments = ProcessInfo.processInfo.arguments
         let isTestHost = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
@@ -53,8 +85,20 @@ final class AppServices {
                 storeURL: persistence.storeURL
             )
         )
+        let mcpProposals = MCPProposalRegistry()
+        let mcpAuthorization = MCPAuthorizationService(
+            defaults: MCPUserDefaults(defaults),
+            proposals: mcpProposals
+        )
+        self.mcpProposals = mcpProposals
+        self.mcpAuthorization = mcpAuthorization
+        mcpOAuth = MCPOAuthService(
+            defaults: MCPUserDefaults(defaults),
+            authorization: mcpAuthorization
+        )
         self.persistence = persistence
         self.defaults = defaults
+        self.notificationReconciliationHandler = notificationReconciliationHandler
         usesPersistentStore = !useMemoryStore
         appleIconSearch = AppleIconSearchClient()
         self.appleIconCache = resolvedAppleIconCache
@@ -76,7 +120,7 @@ final class AppServices {
             builtinTemplateError = PresentedError(error, title: "无法读取内置模板")
         }
         do {
-            let schema = Schema(versionedSchema: AppSchemaV6.self)
+            let schema = Schema(versionedSchema: AppSchemaV7.self)
             let container = try persistence.makeContainer(
                 schema: schema,
                 migrationPlan: AppSchemaMigrationPlan.self,
@@ -88,6 +132,7 @@ final class AppServices {
             templateStore = TemplateStore(database: database)
             templateCategoryStore = TemplateCategoryStore(database: database)
             builtinTemplateCategoryStore = BuiltinTemplateCategoryStore(database: database)
+            datasetMetadataStore = DatasetMetadataStore(database: database)
             dataExchange = DataExchangeService(
                 store: DataExchangeStore(database: database),
                 iconCache: resolvedAppleIconCache,
@@ -99,6 +144,7 @@ final class AppServices {
             templateStore = nil
             templateCategoryStore = nil
             builtinTemplateCategoryStore = nil
+            datasetMetadataStore = nil
             dataExchange = nil
             initializationError = PresentedError(error, title: "无法打开订阅数据")
         }
@@ -151,6 +197,34 @@ final class AppServices {
 
     func notifySubscriptionDataChanged() {
         subscriptionDataVersion &+= 1
+        enqueueSubscriptionNotificationReconciliation()
+    }
+
+    func enqueueSubscriptionNotificationReconciliation(
+        referenceDate: LocalDate = .today
+    ) {
+        requestedNotificationReconciliation &+= 1
+        notificationReconciliationReferenceDate = referenceDate
+        guard notificationReconciliationTask == nil else { return }
+        notificationReconciliationTask = Task { @MainActor [weak self] in
+            await self?.reconcileQueuedSubscriptionNotifications()
+        }
+    }
+
+    private func reconcileQueuedSubscriptionNotifications() async {
+        while completedNotificationReconciliation < requestedNotificationReconciliation {
+            let request = requestedNotificationReconciliation
+            let referenceDate = notificationReconciliationReferenceDate
+            do {
+                try await reconcileSubscriptionNotifications(referenceDate: referenceDate)
+            } catch {
+                AppLog.lifecycle.error(
+                    "Failed to reconcile subscription notifications after subscription data changed"
+                )
+            }
+            completedNotificationReconciliation = request
+        }
+        notificationReconciliationTask = nil
     }
 
     func notifyTemplateDataChanged() {
@@ -341,16 +415,6 @@ final class AppServices {
         notifySubscriptionDataChanged()
     }
 
-    func reconcileSubscriptionNotifications(
-        subscriptions: [SubscriptionDTO],
-        referenceDate: LocalDate = .today
-    ) async {
-        await subscriptionNotifications.reconcile(
-            subscriptions: subscriptions,
-            referenceDate: referenceDate
-        )
-    }
-
     func requestSubscriptionNotificationAuthorization(
         referenceDate: LocalDate = .today
     ) async throws {
@@ -359,12 +423,33 @@ final class AppServices {
     }
 
     func reconcileSubscriptionNotifications(referenceDate: LocalDate = .today) async throws {
-        guard let subscriptionStore else { throw AppServicesError.storeUnavailable }
-        let subscriptions = try await subscriptionStore.fetchAll()
-        await reconcileSubscriptionNotifications(
-            subscriptions: subscriptions,
-            referenceDate: referenceDate
-        )
+        let previousTask = notificationReconciliationTail
+        notificationReconciliationSequence &+= 1
+        let sequence = notificationReconciliationSequence
+        let reconciliationTask = Task { @MainActor in
+            await previousTask?.value
+            guard let subscriptionStore else { throw AppServicesError.storeUnavailable }
+            let subscriptions = try await subscriptionStore.fetchAll()
+            if let notificationReconciliationHandler {
+                await notificationReconciliationHandler(subscriptions, referenceDate)
+            } else {
+                await subscriptionNotifications.reconcile(
+                    subscriptions: subscriptions,
+                    referenceDate: referenceDate
+                )
+            }
+        }
+        notificationReconciliationTail = Task { @MainActor in
+            do {
+                try await reconciliationTask.value
+            } catch {
+                // The caller that requested this pass handles fetch failures.
+            }
+            if sequence == notificationReconciliationSequence {
+                notificationReconciliationTail = nil
+            }
+        }
+        try await reconciliationTask.value
     }
 
     static func defaultIconStorageRoot(

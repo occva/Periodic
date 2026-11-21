@@ -24,10 +24,14 @@ enum DataPackageCodec {
     ) throws -> EncodedDataPackage {
         try validate(snapshot)
         try validateAssetClosure(snapshot: snapshot, assetIdentifiers: Set(assets.keys))
+        // Keep ordinary exports readable by V5 when no V6-only data would be lost.
+        let version = snapshot.periods.contains {
+            $0.amountMinor == nil || !($0.note ?? "").isEmpty
+        } ? DataPackageManifest.currentVersion : 5
         let manifest = DataPackageManifest(
             format: DataPackageManifest.currentFormat,
-            formatVersion: DataPackageManifest.currentVersion,
-            minimumReaderVersion: DataPackageManifest.currentVersion,
+            formatVersion: version,
+            minimumReaderVersion: version,
             exportID: UUID(),
             sourceDatasetID: sourceDatasetID,
             createdAt: now,
@@ -112,6 +116,9 @@ enum DataPackageCodec {
         if manifest.formatVersion >= 5, manifest.minimumReaderVersion < 5 {
             throw DataExchangeError.invalidPackage("拼车数据包的最低读取版本必须为 5")
         }
+        if manifest.formatVersion >= 6, manifest.minimumReaderVersion < 6 {
+            throw DataExchangeError.invalidPackage("可空周期报价数据包的最低读取版本必须为 6")
+        }
         if manifest.formatVersion >= 2,
            (files["data/payments.jsonl"] == nil || manifest.tables.payments == nil) {
             throw DataExchangeError.invalidPackage("数据包缺少消费记录")
@@ -138,6 +145,9 @@ enum DataPackageCodec {
            snapshot.subscriptions.contains(where: { $0.sharing != nil })
             || snapshot.periods.contains(where: { $0.sharing != nil }) {
             throw DataExchangeError.invalidPackage("拼车数据需要 V5 数据包")
+        }
+        if manifest.formatVersion < 6, snapshot.periods.contains(where: { $0.amountMinor == nil }) {
+            throw DataExchangeError.invalidPackage("可空周期报价需要 V6 数据包")
         }
         try validate(snapshot)
         guard manifest.includesSettings == (snapshot.settings != nil) else {
@@ -275,12 +285,27 @@ enum DataPackageCodec {
             }
         }
         for value in snapshot.periods {
-            try value.sharing?.validate(myMoney: Money(minorUnits: value.amountMinor, currency: value.currency))
+            let money: Money?
+            switch (value.amountMinor, value.currency, value.currencyScale) {
+            case (nil, nil, nil):
+                money = nil
+            case (.some(let amountMinor), .some(let currency), .some(let currencyScale)):
+                guard currency.scale == currencyScale, amountMinor >= 0 else {
+                    throw DataExchangeError.invalidRecord("周期历史金额无效")
+                }
+                money = Money(minorUnits: amountMinor, currency: currency)
+            default:
+                throw DataExchangeError.invalidRecord("周期历史金额元数据不完整")
+            }
+            if let sharing = value.sharing {
+                guard let money else {
+                    throw DataExchangeError.invalidRecord("拼车周期缺少金额")
+                }
+                try sharing.validate(myMoney: money)
+            }
             guard value.recordVersion == 1,
-                  value.currency.scale == value.currencyScale,
-                  value.amountMinor >= 0,
                   value.end.map({ value.start <= $0 }) ?? false else {
-                throw DataExchangeError.invalidRecord("周期历史的金额、日期或版本无效")
+                throw DataExchangeError.invalidRecord("周期历史的日期或版本无效")
             }
             switch value.billingKind {
             case .recurring:

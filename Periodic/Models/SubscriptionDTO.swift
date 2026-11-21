@@ -81,10 +81,13 @@ struct SubscriptionPeriodDTO: Identifiable, Hashable, Sendable {
     let cycleMonths: Int?
     let start: LocalDate
     let end: LocalDate?
-    let money: Money
+    let money: Money?
     let sharing: SubscriptionSharingPlan?
+    let note: String
     let source: SubscriptionPeriodSource
+    let revision: Int64
     let createdAt: Date
+    let updatedAt: Date
 
     init(
         id: UUID,
@@ -93,10 +96,13 @@ struct SubscriptionPeriodDTO: Identifiable, Hashable, Sendable {
         cycleMonths: Int?,
         start: LocalDate,
         end: LocalDate?,
-        money: Money,
+        money: Money?,
         sharing: SubscriptionSharingPlan? = nil,
+        note: String = "",
         source: SubscriptionPeriodSource = .manual,
-        createdAt: Date
+        revision: Int64 = 1,
+        createdAt: Date,
+        updatedAt: Date? = nil
     ) {
         self.id = id
         self.subscriptionID = subscriptionID
@@ -106,8 +112,11 @@ struct SubscriptionPeriodDTO: Identifiable, Hashable, Sendable {
         self.end = end
         self.money = money
         self.sharing = sharing
+        self.note = note
         self.source = source
+        self.revision = revision
         self.createdAt = createdAt
+        self.updatedAt = updatedAt ?? createdAt
     }
 }
 
@@ -125,8 +134,9 @@ struct SubscriptionPeriodCreateInput: Sendable {
     let cycleMonths: Int?
     let start: LocalDate
     let end: LocalDate?
-    let money: Money
+    let money: Money?
     let sharing: SubscriptionSharingPlan?
+    let note: String
     let source: SubscriptionPeriodSource
 
     init(
@@ -136,8 +146,9 @@ struct SubscriptionPeriodCreateInput: Sendable {
         cycleMonths: Int?,
         start: LocalDate,
         end: LocalDate?,
-        money: Money,
+        money: Money?,
         sharing: SubscriptionSharingPlan? = nil,
+        note: String = "",
         source: SubscriptionPeriodSource = .manual
     ) {
         self.id = id
@@ -145,9 +156,10 @@ struct SubscriptionPeriodCreateInput: Sendable {
         self.billingKind = billingKind
         self.cycleMonths = cycleMonths
         self.start = start
-        self.end = end
+        self.end = end ?? (billingKind == .lifetime ? .defaultLifetimeHistoryEnd : nil)
         self.money = money
         self.sharing = sharing
+        self.note = note
         self.source = source
     }
 }
@@ -164,7 +176,8 @@ struct SubscriptionPeriodUpdateInput: Sendable {
     let cycleMonths: Int?
     let start: LocalDate
     let end: LocalDate?
-    let money: Money
+    let money: Money?
+    let note: String
     let sharingUpdate: SubscriptionPeriodSharingUpdate
 
     init(
@@ -174,7 +187,8 @@ struct SubscriptionPeriodUpdateInput: Sendable {
         cycleMonths: Int?,
         start: LocalDate,
         end: LocalDate?,
-        money: Money,
+        money: Money?,
+        note: String? = nil,
         sharingUpdate: SubscriptionPeriodSharingUpdate = .preserve
     ) {
         self.original = original
@@ -182,15 +196,16 @@ struct SubscriptionPeriodUpdateInput: Sendable {
         self.billingKind = billingKind
         self.cycleMonths = cycleMonths
         self.start = start
-        self.end = end
+        self.end = end ?? (billingKind == .lifetime ? .defaultLifetimeHistoryEnd : nil)
         self.money = money
+        self.note = note ?? original.note
         self.sharingUpdate = sharingUpdate
     }
 }
 
 enum SubscriptionPeriodSharingUpdate: Sendable {
     case preserve
-    case replace(SubscriptionSharingPlan)
+    case replace(SubscriptionSharingPlan?)
 }
 
 struct SubscriptionPeriodDeleteInput: Sendable {
@@ -243,6 +258,7 @@ struct SubscriptionCreateInput: Sendable {
         reminderMinuteOfDay: Int = SubscriptionNotificationSchedule.defaultMinuteOfDay,
         automaticallyRenews: Bool = false
     ) {
+        let isRecurring = billingKind == .recurring
         self.id = id
         self.name = name
         self.symbolName = symbolName
@@ -252,12 +268,12 @@ struct SubscriptionCreateInput: Sendable {
         self.managementState = managementState
         self.billingKind = billingKind
         self.periodStart = periodStart
-        self.expiry = expiry
-        self.cycleMonths = cycleMonths
+        self.expiry = isRecurring ? expiry : nil
+        self.cycleMonths = isRecurring ? cycleMonths : nil
         self.money = money
         self.sharing = sharing
         self.note = note
-        self.reminderEnabled = reminderEnabled
+        self.reminderEnabled = isRecurring && reminderEnabled
         self.reminderAdvanceDays = SubscriptionNotificationSchedule.normalizedAdvanceDays(
             reminderAdvanceDays
         )
@@ -266,8 +282,50 @@ struct SubscriptionCreateInput: Sendable {
         )
         self.automaticallyRenews = automaticallyRenews
             && managementState == .active
-            && billingKind == .recurring
+            && isRecurring
             && expiry != nil
             && (cycleMonths ?? 0) > 0
+    }
+}
+
+enum SubscriptionInputValidationError: LocalizedError {
+    case emptyName
+    case invalidAmount
+    case invalidCycle
+    case invalidDateRange
+
+    var errorDescription: String? {
+        switch self {
+        case .emptyName:
+            "订阅名称不能为空。"
+        case .invalidAmount:
+            "订阅金额不能为负数。"
+        case .invalidCycle:
+            "周期订阅需要有效的周期月数。"
+        case .invalidDateRange:
+            "到期日不能早于开始日。"
+        }
+    }
+}
+
+extension SubscriptionCreateInput {
+    func validateBusinessRules() throws {
+        guard !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw SubscriptionInputValidationError.emptyName
+        }
+        guard money.minorUnits >= 0 else {
+            throw SubscriptionInputValidationError.invalidAmount
+        }
+        if billingKind == .recurring {
+            guard let cycleMonths, BillingCycle(rawValue: cycleMonths) != nil else {
+                throw SubscriptionInputValidationError.invalidCycle
+            }
+            if let periodStart, let expiry, periodStart > expiry {
+                throw SubscriptionInputValidationError.invalidDateRange
+            }
+        }
+        if let sharing {
+            try sharing.validate(myMoney: money)
+        }
     }
 }

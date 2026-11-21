@@ -23,6 +23,11 @@ enum PreferenceKey {
     static let pendingPaymentAttachmentCleanupReferences =
         "pendingPaymentAttachmentCleanupReferences"
     static let completedLifetimePeriodBackfill = "completedLifetimePeriodBackfill"
+    static let mcpEnabled = "mcpEnabled"
+    static let mcpPort = "mcpPort"
+    static let mcpGlobalMode = "mcpGlobalMode"
+    static let mcpClients = "mcpClients"
+    static let mcpOAuthRegistrations = "mcpOAuthRegistrations"
 
     static func lifetimePeriodBackfillCompleted(datasetID: UUID) -> String {
         completedLifetimePeriodBackfill + "." + datasetID.uuidString

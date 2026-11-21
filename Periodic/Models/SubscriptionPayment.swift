@@ -1,5 +1,20 @@
 import Foundation
 
+/// A best-effort history read that still reports every omitted record.
+struct SubscriptionHistoryLoadResult<Item: Sendable>: Sendable {
+    let items: [Item]
+    let invalidRecordIDs: Set<UUID>
+
+    var invalidRecordCount: Int { invalidRecordIDs.count }
+}
+
+/// Composite writes derive payment identity, kind, link, and coverage in the Store.
+struct SubscriptionLinkedPaymentInput: Sendable {
+    let paymentDate: LocalDate
+    let money: Money
+    let note: String
+}
+
 enum SubscriptionPaymentKind: String, Codable, CaseIterable, Sendable {
     case initial
     case renewal

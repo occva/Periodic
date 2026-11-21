@@ -13,6 +13,8 @@ struct ContentView: View {
     )
     @State private var pendingTemplatePreset: SubscriptionTemplatePreset?
     @State private var pendingWindowRoute: MainWindowRoute?
+    @State private var mcpApprovalOperation: MCPMutationOperation?
+    @State private var mcpAuthorizationRequest: MCPConnectionAuthorizationRequest?
 
     private var windowID: UUID {
         UUID(uuidString: windowIDText) ?? UUID()
@@ -57,6 +59,36 @@ struct ContentView: View {
             WindowRegistrationView(windowID: windowID, router: windowRouter)
                 .frame(width: 0, height: 0)
         }
+        .overlay(alignment: .topTrailing) {
+            VStack(alignment: .trailing, spacing: 8) {
+                if !services.mcpServer.pendingAuthorizationRequests.isEmpty {
+                    Button {
+                        mcpAuthorizationRequest =
+                            services.mcpServer.pendingAuthorizationRequests.first
+                    } label: {
+                        Label(
+                            "MCP 连接请求（\(services.mcpServer.pendingAuthorizationRequests.count)）",
+                            systemImage: "network.badge.shield.half.filled"
+                        )
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .accessibilityHint("查看请求连接 Periodic 的应用和权限")
+                }
+                if !services.mcpServer.pendingOperations.isEmpty {
+                    Button {
+                        mcpApprovalOperation = services.mcpServer.pendingOperations.first
+                    } label: {
+                        Label(
+                            "MCP 待确认（\(services.mcpServer.pendingOperations.count)）",
+                            systemImage: "checkmark.shield"
+                        )
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .accessibilityHint("查看并确认外部客户端提出的数据变更")
+                }
+            }
+            .padding()
+        }
         .focusedSceneValue(
             \.createSubscriptionAction,
             CreateSubscriptionAction {
@@ -77,24 +109,20 @@ struct ContentView: View {
                 duplicate: duplicate,
                 preset: existing == nil ? session.subscriptionEditorPreset : nil
             ) { input, historyPolicy in
-                guard let store = services.subscriptionStore else {
-                    throw ContentViewError.storeUnavailable
-                }
                 if let existing {
-                    try await store.update(
+                    try await services.subscriptionMutations.update(
                         input,
                         expectedRevision: existing.revision,
                         historyPolicy: historyPolicy
                     )
                 } else {
-                    _ = try await store.create(
+                    _ = try await services.subscriptionMutations.create(
                         input,
                         historyPolicy: duplicate == nil
                             ? .recordInitialPeriod
                             : .skipInitialPeriod
                     )
                 }
-                services.notifySubscriptionDataChanged()
             }
         }
         .sheet(
@@ -121,40 +149,28 @@ struct ContentView: View {
                         return try await store.fetchDetail(for: id)
                     },
                     addPeriod: { input in
-                        guard let store = services.subscriptionStore else {
-                            throw ContentViewError.storeUnavailable
-                        }
-                        try await store.addPeriod(input)
-                        services.notifySubscriptionDataChanged()
+                        try await services.subscriptionMutations.addPeriod(input)
                     },
                     updatePeriod: { input in
-                        guard let store = services.subscriptionStore else {
-                            throw ContentViewError.storeUnavailable
-                        }
-                        try await store.updatePeriod(input)
-                        services.notifySubscriptionDataChanged()
+                        try await services.subscriptionMutations.updatePeriod(input)
                     },
                     deletePeriod: { input in
-                        guard let store = services.subscriptionStore else {
-                            throw ContentViewError.storeUnavailable
-                        }
-                        try await store.deletePeriod(input)
-                        services.notifySubscriptionDataChanged()
+                        try await services.subscriptionMutations.deletePeriod(input)
                     },
                     addPayment: { input in
-                        try await services.addPayment(input)
+                        try await services.subscriptionMutations.addPayment(input)
                     },
                     updatePayment: { input in
-                        try await services.updatePayment(input)
+                        try await services.subscriptionMutations.updatePayment(input)
                     },
                     deletePayment: { input in
-                        try await services.deletePayment(input)
+                        try await services.subscriptionMutations.deletePayment(input)
                     },
                     confirmAutomaticRenewal: { request in
-                        _ = try await services.confirmAutomaticRenewal(request)
+                        _ = try await services.subscriptionMutations.renew(request)
                     },
                     markAutomaticRenewalNotRenewed: { request in
-                        try await services.markAutomaticRenewalNotRenewed(request)
+                        try await services.subscriptionMutations.markNotRenewed(request)
                     }
                 )
             }
@@ -178,11 +194,7 @@ struct ContentView: View {
                     session.dismissTemplateLibrary()
                 }
             ) { input in
-                guard let store = services.subscriptionStore else {
-                    throw ContentViewError.storeUnavailable
-                }
-                _ = try await store.create(input)
-                services.notifySubscriptionDataChanged()
+                _ = try await services.subscriptionMutations.create(input)
             }
         }
         .sheet(
@@ -236,10 +248,17 @@ struct ContentView: View {
                 }
             )
         }
+        .sheet(item: $mcpApprovalOperation) { operation in
+            MCPApprovalView(operation: operation)
+        }
+        .sheet(item: $mcpAuthorizationRequest) { request in
+            MCPConnectionAuthorizationView(request: request)
+        }
         .task {
             await session.loadInitialData(using: services)
             applyPendingWindowRoute()
             receiveNotificationSelection()
+            presentPendingMCPAuthorizationIfNeeded()
         }
         .onChange(of: services.subscriptionDataVersion) { _, _ in
             Task { @MainActor in
@@ -252,6 +271,9 @@ struct ContentView: View {
         }
         .onChange(of: services.subscriptionNotifications.selection.subscriptionID) { _, _ in
             receiveNotificationSelection()
+        }
+        .onChange(of: services.mcpServer.pendingAuthorizationRequests) { _, _ in
+            presentPendingMCPAuthorizationIfNeeded()
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {
@@ -297,6 +319,14 @@ struct ContentView: View {
         guard let id = services.subscriptionNotifications.selection.consume() else { return }
         pendingWindowRoute = .subscriptionDetails(id)
         applyPendingWindowRoute()
+    }
+
+    private func presentPendingMCPAuthorizationIfNeeded() {
+        guard mcpAuthorizationRequest == nil,
+              let request = services.mcpServer.pendingAuthorizationRequests.first else {
+            return
+        }
+        mcpAuthorizationRequest = request
     }
 
     private func applyPendingWindowRoute() {

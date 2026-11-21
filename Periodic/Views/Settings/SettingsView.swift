@@ -12,6 +12,9 @@ struct SettingsView: View {
             DataSettingsView()
                 .tabItem { Label("数据", systemImage: "externaldrive") }
 
+            MCPSettingsView()
+                .tabItem { Label("MCP", systemImage: "network") }
+
             UpdateSettingsView()
                 .tabItem {
                     Label {

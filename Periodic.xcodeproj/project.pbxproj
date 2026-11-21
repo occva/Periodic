@@ -293,7 +293,7 @@
 				ENABLE_HARDENED_RUNTIME = YES;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Configurations/Info.plist;
-				INFOPLIST_KEY_CFBundleDisplayName = Periodic;
+				INFOPLIST_KEY_CFBundleDisplayName = "Periodic Dev";
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.utilities";
 				INFOPLIST_KEY_NSPrincipalClass = NSApplication;
 				LD_RUNPATH_SEARCH_PATHS = (
@@ -301,7 +301,7 @@
 					"@executable_path/../Frameworks",
 					"@loader_path/../Frameworks",
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = local.lhg.Periodic;
+				PRODUCT_BUNDLE_IDENTIFIER = local.lhg.Periodic.dev;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 			};
 			name = Debug;

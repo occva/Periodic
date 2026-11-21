@@ -52,11 +52,7 @@ struct TemplateLibraryView: View {
         .task(id: services.templateDataVersion) { await reloadLibrary() }
         .sheet(item: $categoryEditorRoute) { route in
             TemplateCategoryEditorView(category: route.category) { input in
-                guard let store = services.templateCategoryStore else {
-                    throw TemplateLibraryError.categoryStoreUnavailable
-                }
-                try await store.save(input)
-                services.notifyTemplateDataChanged()
+                try await services.templateMutations.saveCategory(input)
                 await reloadLibrary()
             }
         }
@@ -158,11 +154,7 @@ struct TemplateLibraryView: View {
                 template: route.template,
                 customCategories: customCategories
             ) { input in
-                guard let store = services.templateStore else {
-                    throw TemplateLibraryError.storeUnavailable
-                }
-                try await store.save(input)
-                services.notifyTemplateDataChanged()
+                try await services.templateMutations.saveTemplate(input)
                 await reloadUserTemplates()
             }
         }
@@ -442,24 +434,17 @@ struct TemplateLibraryView: View {
             do {
                 switch template.key {
                 case .builtin(let key):
-                    guard let store = services.builtinTemplateCategoryStore else {
-                        throw TemplateLibraryError.categoryStoreUnavailable
-                    }
-                    try await store.assign(
+                    try await services.templateMutations.assignBuiltinCategory(
                         assignment,
-                        toBuiltinTemplate: key
+                        templateKey: key
                     )
                 case .user(let id):
-                    guard let store = services.templateStore else {
-                        throw TemplateLibraryError.storeUnavailable
-                    }
-                    try await store.save(categoryUpdateInput(
+                    try await services.templateMutations.saveTemplate(categoryUpdateInput(
                         for: template,
                         id: id,
                         assignment: assignment
                     ))
                 }
-                services.notifyTemplateDataChanged()
                 await reloadLibrary()
             } catch {
                 self.error = PresentedError(error, title: "无法移动模板")
@@ -492,12 +477,13 @@ struct TemplateLibraryView: View {
 
     private func delete(_ template: ServiceTemplateDTO) {
         guard case .user(let id) = template.key,
-              let revision = template.revision,
-              let store = services.templateStore else { return }
+              let revision = template.revision else { return }
         Task { @MainActor in
             do {
-                try await store.delete(id: id, expectedRevision: revision)
-                services.notifyTemplateDataChanged()
+                try await services.templateMutations.deleteTemplate(
+                    id: id,
+                    expectedRevision: revision
+                )
                 await reloadUserTemplates()
             } catch {
                 self.error = PresentedError(error, title: "无法删除模板")
@@ -506,11 +492,12 @@ struct TemplateLibraryView: View {
     }
 
     private func delete(_ category: TemplateCategoryDTO) {
-        guard let store = services.templateCategoryStore else { return }
         Task { @MainActor in
             do {
-                try await store.delete(id: category.id, expectedRevision: category.revision)
-                services.notifyTemplateDataChanged()
+                try await services.templateMutations.deleteCategory(
+                    id: category.id,
+                    expectedRevision: category.revision
+                )
                 if selection == .customCategory(category.id) { selection = .all }
                 await reloadLibrary()
             } catch {

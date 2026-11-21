@@ -4,6 +4,63 @@ import Testing
 @testable import Periodic
 
 struct SubscriptionPeriodEditingTests {
+    @Test func ordinaryEditsPreserveNotesWhileExplicitEmptyClearsThem() throws {
+        let start = try LocalDate(iso8601Text: "2026-01-01")
+        let end = try LocalDate(iso8601Text: "2026-01-31")
+        let original = SubscriptionPeriodDTO(
+            id: UUID(), subscriptionID: UUID(), billingKind: .recurring,
+            cycleMonths: 1, start: start, end: end,
+            money: Money(minorUnits: 1_000, currency: .cny),
+            note: "历史备注\n必须保留", source: .renewal, createdAt: Date()
+        )
+        var draft = SubscriptionPeriodDraft(period: original)
+        draft.amountText = "12"
+        let draftUpdate = try draft.updateInput(expectedSubscriptionRevision: 1)
+        #expect(draftUpdate.note == original.note)
+        let omittedNote = SubscriptionPeriodUpdateInput(
+            original: original, expectedSubscriptionRevision: 1, billingKind: .recurring,
+            cycleMonths: 1, start: start, end: end, money: original.money
+        )
+        #expect(omittedNote.note == original.note)
+        let clearedNote = SubscriptionPeriodUpdateInput(
+            original: original, expectedSubscriptionRevision: 1, billingKind: .recurring,
+            cycleMonths: 1, start: start, end: end, money: original.money, note: ""
+        )
+        #expect(clearedNote.note.isEmpty)
+
+        let record = SubscriptionPeriodRecord(input: .init(
+            id: original.id, subscriptionID: original.subscriptionID, billingKind: .recurring,
+            cycleMonths: 1, start: start, end: end, money: original.money,
+            note: original.note, source: original.source
+        ))
+        record.apply(draftUpdate)
+        #expect(record.note == original.note)
+        #expect(record.sourceRaw == SubscriptionPeriodSource.renewal.rawValue)
+        record.apply(clearedNote)
+        #expect(record.note.isEmpty)
+    }
+
+    @Test func missingLifetimeHistoryEndIsNormalizedForCreateUpdateAndLegacyDrafts() throws {
+        let start = try LocalDate(iso8601Text: "2026-01-01")
+        let original = SubscriptionPeriodDTO(
+            id: UUID(), subscriptionID: UUID(), billingKind: .lifetime,
+            cycleMonths: nil, start: start, end: nil, money: nil, createdAt: Date()
+        )
+        let created = SubscriptionPeriodCreateInput(
+            id: original.id, subscriptionID: original.subscriptionID, billingKind: .lifetime,
+            cycleMonths: nil, start: start, end: nil, money: nil
+        )
+        #expect(created.end == .defaultLifetimeHistoryEnd)
+        let update = SubscriptionPeriodUpdateInput(
+            original: original, expectedSubscriptionRevision: 1, billingKind: .lifetime,
+            cycleMonths: nil, start: start, end: nil, money: nil
+        )
+        #expect(update.end == .defaultLifetimeHistoryEnd)
+        let draft = SubscriptionPeriodDraft(period: original)
+        #expect(LocalDate(draft.endDate) == .defaultLifetimeHistoryEnd)
+        #expect(try draft.updateInput(expectedSubscriptionRevision: 1).end == .defaultLifetimeHistoryEnd)
+    }
+
     @Test func lifetimeDraftUsesBoundedHistoryEndDate() throws {
         let subscription = SubscriptionDTO(
             id: UUID(),
@@ -39,6 +96,7 @@ struct SubscriptionPeriodEditingTests {
         let controller = PersistenceController()
         let container = try controller.makeContainer(
             schema: Schema([
+                DatasetMetadataRecord.self,
                 SubscriptionSharingRecord.self,
                 SubscriptionRecord.self,
                 SubscriptionPeriodRecord.self,
@@ -102,6 +160,31 @@ struct SubscriptionPeriodEditingTests {
         #expect(currentSubscription.money == Money(minorUnits: 8_100, currency: .cny))
         #expect(currentSubscription.revision == 2)
 
+        let unknownQuotePeriod = SubscriptionPeriodCreateInput(
+            id: UUID(),
+            subscriptionID: subscription.id,
+            billingKind: .recurring,
+            cycleMonths: 1,
+            start: LocalDate(dayNumber: end.dayNumber + 1),
+            end: LocalDate(dayNumber: end.dayNumber + 30),
+            money: nil,
+            note: "quote unknown"
+        )
+        try await store.addPeriod(
+            SubscriptionPeriodAddInput(
+                period: unknownQuotePeriod,
+                expectedSubscriptionRevision: 2
+            )
+        )
+        let storedUnknownQuote = try #require(
+            try await store.fetchPeriods(for: subscription.id).first {
+                $0.id == unknownQuotePeriod.id
+            }
+        )
+        #expect(storedUnknownQuote.money == nil)
+        #expect(storedUnknownQuote.note == "quote unknown")
+        #expect(storedUnknownQuote.revision == 1)
+
         let stalePeriod = SubscriptionPeriodCreateInput(
             id: UUID(),
             subscriptionID: subscription.id,
@@ -115,14 +198,14 @@ struct SubscriptionPeriodEditingTests {
             try await store.addPeriod(
                 SubscriptionPeriodAddInput(
                     period: stalePeriod,
-                    expectedSubscriptionRevision: 1
+                    expectedSubscriptionRevision: 2
                 )
             )
             Issue.record("使用旧版本新增周期记录应失败。")
         } catch SubscriptionStore.StoreError.revisionConflict {
-            // Expected: the first addition incremented the parent subscription revision.
+            // Expected: both successful additions incremented the parent subscription revision.
         }
-        #expect(try await store.fetchPeriods(for: subscription.id).count == 1)
+        #expect(try await store.fetchPeriods(for: subscription.id).count == 2)
     }
 
     @MainActor
@@ -130,6 +213,7 @@ struct SubscriptionPeriodEditingTests {
         let controller = PersistenceController()
         let container = try controller.makeContainer(
             schema: Schema([
+                DatasetMetadataRecord.self,
                 SubscriptionSharingRecord.self,
                 SubscriptionRecord.self,
                 SubscriptionPeriodRecord.self,
@@ -204,6 +288,7 @@ struct SubscriptionPeriodEditingTests {
         let controller = PersistenceController()
         let container = try controller.makeContainer(
             schema: Schema([
+                DatasetMetadataRecord.self,
                 SubscriptionSharingRecord.self,
                 SubscriptionRecord.self,
                 SubscriptionPeriodRecord.self,

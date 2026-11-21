@@ -14,6 +14,11 @@ struct SubscriptionSharingPersistence {
         let invalidSubscriptionIDs: Set<UUID>
     }
 
+    struct PeriodPlanLoadResult {
+        let plansByOwnerKey: [String: SubscriptionSharingPlan]
+        let invalidPeriodIDs: Set<UUID>
+    }
+
     let context: ModelContext
 
     func plansByOwnerKey(in scope: Scope = .all) throws -> [String: SubscriptionSharingPlan] {
@@ -54,6 +59,37 @@ struct SubscriptionSharingPersistence {
         )
     }
 
+    func loadPeriodPlans(for subscriptionID: UUID) throws -> PeriodPlanLoadResult {
+        let records = try records(in: .subscription(subscriptionID)).filter {
+            $0.periodID != nil || $0.ownerKey.hasPrefix("period:")
+        }
+        let groupedRecords = Dictionary(grouping: records, by: \.ownerKey)
+        var plansByOwnerKey: [String: SubscriptionSharingPlan] = [:]
+        var invalidPeriodIDs: Set<UUID> = []
+
+        for (ownerKey, ownerRecords) in groupedRecords {
+            do {
+                guard ownerRecords.count == 1, let record = ownerRecords.first else {
+                    throw SubscriptionSharingError.invalidStoredPlan
+                }
+                plansByOwnerKey[ownerKey] = try decode(record)
+            } catch {
+                for record in ownerRecords {
+                    if let periodID = record.periodID { invalidPeriodIDs.insert(periodID) }
+                    if record.ownerKey.hasPrefix("period:"),
+                       let periodID = UUID(uuidString: String(record.ownerKey.dropFirst("period:".count))) {
+                        invalidPeriodIDs.insert(periodID)
+                    }
+                }
+            }
+        }
+
+        return PeriodPlanLoadResult(
+            plansByOwnerKey: plansByOwnerKey,
+            invalidPeriodIDs: invalidPeriodIDs
+        )
+    }
+
     private func records(in scope: Scope) throws -> [SubscriptionSharingRecord] {
         let descriptor: FetchDescriptor<SubscriptionSharingRecord>
         switch scope {
@@ -80,7 +116,7 @@ struct SubscriptionSharingPersistence {
         _ plan: SubscriptionSharingPlan?,
         subscriptionID: UUID,
         periodID: UUID? = nil,
-        myMoney: Money
+        myMoney: Money?
     ) throws {
         let key = SubscriptionSharingRecord.key(subscriptionID: subscriptionID, periodID: periodID)
         let existing = try record(key: key)
@@ -88,6 +124,7 @@ struct SubscriptionSharingPersistence {
             if let existing { context.delete(existing) }
             return
         }
+        guard let myMoney else { throw SubscriptionSharingError.invalidStoredPlan }
         try plan.validate(myMoney: myMoney)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]

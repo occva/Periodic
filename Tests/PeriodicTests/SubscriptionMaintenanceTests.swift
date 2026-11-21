@@ -197,13 +197,77 @@ struct SubscriptionMaintenanceTests {
     }
 
     @Test func appSchemaHasExplicitVersionsAndMigration() {
-        let schema = Schema(versionedSchema: AppSchemaV6.self)
+        let schema = Schema(versionedSchema: AppSchemaV7.self)
 
-        #expect(schema.version == Schema.Version(6, 0, 0))
-        #expect(schema.entities.count == AppSchemaV6.models.count)
-        #expect(AppSchemaMigrationPlan.schemas.count == 6)
-        #expect(AppSchemaMigrationPlan.stages.count == 5)
+        #expect(schema.version == Schema.Version(7, 0, 0))
+        #expect(schema.entities.count == AppSchemaV7.models.count)
+        #expect(AppSchemaMigrationPlan.schemas.count == 7)
+        #expect(AppSchemaMigrationPlan.stages.count == 6)
     }
+
+    @MainActor
+    @Test func versionSixStoreMigratesNewRevisionFieldsWithoutDataLoss() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        let storeURL = directory.appending(path: "Periodic.store")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let periodID = UUID()
+        let subscriptionID = UUID()
+        let createdAt = Date(timeIntervalSince1970: 1_700_000_000)
+
+        do {
+            let legacyContainer = try PersistenceController(storeURL: storeURL).makeContainer(
+                schema: Schema(versionedSchema: AppSchemaV6.self)
+            )
+            let context = ModelContext(legacyContainer)
+            context.insert(
+                AppSchemaV2.SubscriptionPeriodRecord(
+                    id: periodID,
+                    subscriptionID: subscriptionID,
+                    billingKindRaw: BillingKind.recurring.rawValue,
+                    cycleMonths: 1,
+                    startDay: 20_000,
+                    endDay: 20_030,
+                    amountMinor: 1_234,
+                    currencyCode: CurrencyCode.cny.rawValue,
+                    currencyScale: CurrencyCode.cny.scale,
+                    sourceRaw: SubscriptionPeriodSource.manual.rawValue,
+                    createdAt: createdAt
+                )
+            )
+            context.insert(
+                AppSchemaV2.BuiltinTemplateCategoryAssignmentRecord(
+                    templateKey: "migration-test",
+                    categoryRaw: ServiceCategory.media.rawValue,
+                    customCategoryID: nil,
+                    updatedAt: createdAt
+                )
+            )
+            try context.save()
+        }
+
+        let migratedContainer = try PersistenceController(storeURL: storeURL).makeContainer(
+            schema: Schema(versionedSchema: AppSchemaV7.self),
+            migrationPlan: AppSchemaMigrationPlan.self
+        )
+        let context = ModelContext(migratedContainer)
+        let period = try #require(
+            context.fetch(FetchDescriptor<SubscriptionPeriodRecord>()).first
+        )
+        let assignment = try #require(
+            context.fetch(FetchDescriptor<BuiltinTemplateCategoryAssignmentRecord>()).first
+        )
+
+        #expect(period.id == periodID)
+        #expect(period.subscriptionID == subscriptionID)
+        #expect(period.amountMinor == 1_234)
+        #expect(period.currencyCode == CurrencyCode.cny.rawValue)
+        #expect(period.note.isEmpty)
+        #expect(period.revision == 1)
+        #expect(assignment.templateKey == "migration-test")
+        #expect(assignment.revision == 1)
+    }
+
 
     @MainActor
     @Test func versionedSchemaReopensStoreCreatedWithEquivalentLegacySchema() throws {
@@ -229,7 +293,7 @@ struct SubscriptionMaintenanceTests {
             try context.save()
         }
 
-        let versionedSchema = Schema(versionedSchema: AppSchemaV6.self)
+        let versionedSchema = Schema(versionedSchema: AppSchemaV7.self)
         let reopenedContainer = try PersistenceController(storeURL: storeURL).makeContainer(
             schema: versionedSchema,
             migrationPlan: AppSchemaMigrationPlan.self
@@ -278,7 +342,7 @@ struct SubscriptionMaintenanceTests {
         }
 
         let container = try PersistenceController(storeURL: storeURL).makeContainer(
-            schema: Schema(versionedSchema: AppSchemaV6.self),
+            schema: Schema(versionedSchema: AppSchemaV7.self),
             migrationPlan: AppSchemaMigrationPlan.self
         )
         let context = ModelContext(container)
@@ -340,7 +404,7 @@ struct SubscriptionMaintenanceTests {
         }
 
         let container = try PersistenceController(storeURL: storeURL).makeContainer(
-            schema: Schema(versionedSchema: AppSchemaV6.self),
+            schema: Schema(versionedSchema: AppSchemaV7.self),
             migrationPlan: AppSchemaMigrationPlan.self
         )
         let containerDatabase = DatabaseSession(modelContainer: container)
@@ -496,6 +560,35 @@ struct SubscriptionMaintenanceTests {
         #expect(try await store.fetchAll().count == 1)
     }
 
+    @MainActor
+    @Test func subscriptionChangeReconcilesFreshSnapshotWithoutWindow() async throws {
+        let suiteName = "Periodic.NotificationReconciliationTests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        var continuation: CheckedContinuation<[SubscriptionDTO], Never>?
+        var reconciliationCount = 0
+        let services = AppServices(
+            inMemory: true,
+            defaults: defaults,
+            notificationReconciliationHandler: { subscriptions, _ in
+                reconciliationCount += 1
+                continuation?.resume(returning: subscriptions)
+                continuation = nil
+            }
+        )
+        let store = try #require(services.subscriptionStore)
+        _ = try await store.create(makeInput(name: "Persisted subscription"))
+
+        let reconciledSubscriptions: [SubscriptionDTO] = await withCheckedContinuation {
+            continuation = $0
+            services.notifySubscriptionDataChanged()
+            services.notifySubscriptionDataChanged()
+        }
+
+        #expect(reconciledSubscriptions.map(\.name) == ["Persisted subscription"])
+        #expect(reconciliationCount == 1)
+    }
+
     @Test func notificationPlanUsesEachSubscriptionsAdvanceDaysAndLocalTime() throws {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = try #require(TimeZone(identifier: "Asia/Shanghai"))
@@ -622,6 +715,7 @@ struct SubscriptionMaintenanceTests {
                 SubscriptionPaymentAttachmentRecord.self,
                 SubscriptionPaymentAttachmentItemRecord.self,
                 ServiceTemplateRecord.self,
+                DatasetMetadataRecord.self,
             ]),
             inMemory: true
         )

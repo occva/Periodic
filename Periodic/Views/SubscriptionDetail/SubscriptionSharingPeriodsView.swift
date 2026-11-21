@@ -31,8 +31,10 @@ struct SubscriptionSharingPeriodsView: View {
                     .id(ObjectIdentifier(session))
                     .disabled(state.isSaving)
                 editingActions
-            } else if let period = selectedPeriod, let plan = period.sharing {
-                SubscriptionSharingView(plan: plan, myMoney: period.money)
+            } else if let period = selectedPeriod,
+                      let plan = period.sharing,
+                      let money = period.money {
+                SubscriptionSharingView(plan: plan, myMoney: money)
             } else if state.selection == .current, let plan = subscription.sharing {
                 SubscriptionSharingView(plan: plan, myMoney: subscription.money)
             } else if isLoading {

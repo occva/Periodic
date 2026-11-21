@@ -14,6 +14,10 @@ struct PeriodicApp: App {
         _updates = State(initialValue: AppUpdateService(
             terminationGuard: services.terminationGuard
         ))
+        Task { @MainActor [services] in
+            services.mcpServer.startMonitoring()
+            await services.mcpServer.startIfEnabled()
+        }
     }
 
     var body: some Scene {

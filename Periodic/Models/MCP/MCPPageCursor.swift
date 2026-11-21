@@ -1,0 +1,90 @@
+import CryptoKit
+import Foundation
+
+struct MCPPageCursor: Codable, Sendable {
+    let datasetID: UUID
+    let datasetRevision: Int64
+    let clientID: UUID
+    let toolName: String
+    let querySignature: String
+    let nextOffset: Int
+    let expiresAt: Date
+
+    func encoded() throws -> String {
+        let payload = try Self.encoder.encode(self)
+        let signature = Data(HMAC<SHA256>.authenticationCode(
+            for: payload,
+            using: Self.signingKey
+        ))
+        return try Self.encoder.encode(SignedCursor(payload: payload, signature: signature))
+            .base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
+    }
+
+    static func decode(_ value: String) throws -> MCPPageCursor {
+        var base64 = value.replacingOccurrences(of: "-", with: "+")
+            .replacingOccurrences(of: "_", with: "/")
+        base64.append(String(repeating: "=", count: (4 - base64.count % 4) % 4))
+        guard let data = Data(base64Encoded: base64),
+              let signed = try? Self.decoder.decode(SignedCursor.self, from: data),
+              HMAC<SHA256>.isValidAuthenticationCode(
+                signed.signature,
+                authenticating: signed.payload,
+                using: Self.signingKey
+              ),
+              let cursor = try? Self.decoder.decode(MCPPageCursor.self, from: signed.payload) else {
+            throw MCPBusinessError(.cursorInvalid, message: "分页游标无效。")
+        }
+        return cursor
+    }
+
+    func validate(
+        metadata: AutomationDatasetMetadata,
+        clientID: UUID,
+        toolName: MCPToolName,
+        querySignature: String
+    ) throws {
+        guard datasetID == metadata.id else {
+            throw MCPBusinessError(.cursorStale, message: "数据集已更换，请重新发起查询。")
+        }
+        guard datasetRevision == metadata.revision else {
+            throw MCPBusinessError(.cursorStale, message: "数据已变化，请重新发起查询。")
+        }
+        guard self.clientID == clientID,
+              self.toolName == toolName.rawValue,
+              self.querySignature == querySignature,
+              nextOffset >= 0,
+              expiresAt > .now else {
+            throw MCPBusinessError(.cursorInvalid, message: "分页游标不属于当前查询。")
+        }
+    }
+
+    init(
+        datasetID: UUID,
+        datasetRevision: Int64,
+        clientID: UUID,
+        toolName: MCPToolName,
+        querySignature: String,
+        nextOffset: Int,
+        expiresAt: Date = .now.addingTimeInterval(5 * 60)
+    ) {
+        self.datasetID = datasetID
+        self.datasetRevision = datasetRevision
+        self.clientID = clientID
+        self.toolName = toolName.rawValue
+        self.querySignature = querySignature
+        self.nextOffset = nextOffset
+        self.expiresAt = expiresAt
+    }
+
+    private struct SignedCursor: Codable {
+        let payload: Data
+        let signature: Data
+    }
+
+    private static let signingKey = SymmetricKey(size: .bits256)
+    private static let encoder = JSONEncoder()
+    private static let decoder = JSONDecoder()
+}

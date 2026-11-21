@@ -71,9 +71,9 @@ struct SubscriptionPeriodDraft {
         original = period
         kind = SubscriptionPeriodKind(period: period)
         startDate = period.start.date()
-        endDate = period.end?.date() ?? period.start.date()
-        amountText = period.money.inputText
-        currency = period.money.currency
+        endDate = (period.end ?? (period.billingKind == .lifetime ? .defaultLifetimeHistoryEnd : period.start)).date()
+        amountText = period.money?.inputText ?? ""
+        currency = period.money?.currency ?? .cny
         sharing = period.sharing
     }
 
@@ -125,17 +125,21 @@ struct SubscriptionPeriodDraft {
             cycleMonths: kind.cycleMonths,
             start: values.start,
             end: values.end,
-            money: values.money
+            money: values.money,
+            note: original.note
         )
     }
 
-    private func validatedValues() throws -> (start: LocalDate, end: LocalDate?, money: Money) {
+    private func validatedValues() throws -> (start: LocalDate, end: LocalDate?, money: Money?) {
         let start = LocalDate(startDate)
         let end = LocalDate(endDate)
         if start > end {
             throw SubscriptionPeriodEditError.invalidDateRange
         }
-        let money = try Money.parse(amountText, currency: currency)
+        let normalizedAmount = amountText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let money = normalizedAmount.isEmpty
+            ? nil
+            : try Money.parse(normalizedAmount, currency: currency)
         return (start, end, money)
     }
 }

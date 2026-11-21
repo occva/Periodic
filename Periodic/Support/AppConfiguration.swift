@@ -1,7 +1,9 @@
 import Foundation
 
 enum AppConfiguration {
-    static let displayName = "Periodic"
+    static var displayName: String {
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ?? "Periodic"
+    }
     static let mainWindowID = "main"
     static let subsystem = Bundle.main.bundleIdentifier ?? "local.lhg.Periodic"
 

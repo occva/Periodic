@@ -84,9 +84,10 @@ enum AppSchemaV1: VersionedSchema {
             cycleMonths = input.cycleMonths
             startDay = input.start.dayNumber
             endDay = input.end?.dayNumber
-            amountMinor = input.money.minorUnits
-            currencyCode = input.money.currency.rawValue
-            currencyScale = input.money.currency.scale
+            let money = input.money ?? Money(minorUnits: 0, currency: .cny)
+            amountMinor = money.minorUnits
+            currencyCode = money.currency.rawValue
+            currencyScale = money.currency.scale
             sourceRaw = input.source.rawValue
             createdAt = now
         }
@@ -96,9 +97,10 @@ enum AppSchemaV1: VersionedSchema {
             cycleMonths = input.cycleMonths
             startDay = input.start.dayNumber
             endDay = input.end?.dayNumber
-            amountMinor = input.money.minorUnits
-            currencyCode = input.money.currency.rawValue
-            currencyScale = input.money.currency.scale
+            let money = input.money ?? Money(minorUnits: 0, currency: .cny)
+            amountMinor = money.minorUnits
+            currencyCode = money.currency.rawValue
+            currencyScale = money.currency.scale
         }
     }
 
@@ -219,6 +221,68 @@ enum AppSchemaV2: VersionedSchema {
             BuiltinTemplateCategoryAssignmentRecord.self,
         ]
     }
+
+    /// Immutable snapshots used by the V2–V6 schema checksums. Do not add current fields here.
+    @Model
+    final class SubscriptionPeriodRecord {
+        @Attribute(.unique) var id: UUID
+        var subscriptionID: UUID
+        var billingKindRaw: String
+        var cycleMonths: Int?
+        var startDay: Int
+        var endDay: Int?
+        var amountMinor: Int64
+        var currencyCode: String
+        var currencyScale: Int
+        var sourceRaw: String = SubscriptionPeriodSource.legacy.rawValue
+        var createdAt: Date
+
+        init(
+            id: UUID,
+            subscriptionID: UUID,
+            billingKindRaw: String,
+            cycleMonths: Int?,
+            startDay: Int,
+            endDay: Int?,
+            amountMinor: Int64,
+            currencyCode: String,
+            currencyScale: Int,
+            sourceRaw: String,
+            createdAt: Date
+        ) {
+            self.id = id
+            self.subscriptionID = subscriptionID
+            self.billingKindRaw = billingKindRaw
+            self.cycleMonths = cycleMonths
+            self.startDay = startDay
+            self.endDay = endDay
+            self.amountMinor = amountMinor
+            self.currencyCode = currencyCode
+            self.currencyScale = currencyScale
+            self.sourceRaw = sourceRaw
+            self.createdAt = createdAt
+        }
+    }
+
+    @Model
+    final class BuiltinTemplateCategoryAssignmentRecord {
+        @Attribute(.unique) var templateKey: String
+        var categoryRaw: String
+        var customCategoryID: UUID?
+        var updatedAt: Date
+
+        init(
+            templateKey: String,
+            categoryRaw: String,
+            customCategoryID: UUID?,
+            updatedAt: Date
+        ) {
+            self.templateKey = templateKey
+            self.categoryRaw = categoryRaw
+            self.customCategoryID = customCategoryID
+            self.updatedAt = updatedAt
+        }
+    }
 }
 
 enum AppSchemaV3: VersionedSchema {
@@ -227,11 +291,11 @@ enum AppSchemaV3: VersionedSchema {
     static var models: [any PersistentModel.Type] {
         [
             SubscriptionRecord.self,
-            SubscriptionPeriodRecord.self,
+            AppSchemaV2.SubscriptionPeriodRecord.self,
             SubscriptionPaymentRecord.self,
             ServiceTemplateRecord.self,
             TemplateCategoryRecord.self,
-            BuiltinTemplateCategoryAssignmentRecord.self,
+            AppSchemaV2.BuiltinTemplateCategoryAssignmentRecord.self,
         ]
     }
 }
@@ -242,12 +306,12 @@ enum AppSchemaV4: VersionedSchema {
     static var models: [any PersistentModel.Type] {
         [
             SubscriptionRecord.self,
-            SubscriptionPeriodRecord.self,
+            AppSchemaV2.SubscriptionPeriodRecord.self,
             SubscriptionPaymentRecord.self,
             SubscriptionPaymentAttachmentRecord.self,
             ServiceTemplateRecord.self,
             TemplateCategoryRecord.self,
-            BuiltinTemplateCategoryAssignmentRecord.self,
+            AppSchemaV2.BuiltinTemplateCategoryAssignmentRecord.self,
         ]
     }
 }
@@ -258,13 +322,13 @@ enum AppSchemaV5: VersionedSchema {
     static var models: [any PersistentModel.Type] {
         [
             SubscriptionRecord.self,
-            SubscriptionPeriodRecord.self,
+            AppSchemaV2.SubscriptionPeriodRecord.self,
             SubscriptionPaymentRecord.self,
             SubscriptionPaymentAttachmentRecord.self,
             SubscriptionPaymentAttachmentItemRecord.self,
             ServiceTemplateRecord.self,
             TemplateCategoryRecord.self,
-            BuiltinTemplateCategoryAssignmentRecord.self,
+            AppSchemaV2.BuiltinTemplateCategoryAssignmentRecord.self,
         ]
     }
 }
@@ -277,6 +341,72 @@ enum AppSchemaV6: VersionedSchema {
     }
 }
 
+enum AppSchemaV7: VersionedSchema {
+    static var versionIdentifier: Schema.Version { Schema.Version(7, 0, 0) }
+
+    static var models: [any PersistentModel.Type] {
+        [
+            SubscriptionRecord.self,
+            SubscriptionPeriodRecord.self,
+            SubscriptionPaymentRecord.self,
+            SubscriptionPaymentAttachmentRecord.self,
+            SubscriptionPaymentAttachmentItemRecord.self,
+            ServiceTemplateRecord.self,
+            TemplateCategoryRecord.self,
+            BuiltinTemplateCategoryAssignmentRecord.self,
+            SubscriptionSharingRecord.self,
+            DatasetMetadataRecord.self,
+        ]
+    }
+}
+
+@Model
+final class DatasetMetadataRecord {
+    static let singletonID = "primary"
+
+    @Attribute(.unique) var id: String
+    var revision: Int64
+
+    init(id: String = singletonID, revision: Int64 = 0) {
+        self.id = id
+        self.revision = revision
+    }
+}
+
+enum DatasetRevisionPersistence {
+    enum WriteError: Error {
+        case revisionConflict
+    }
+
+    // Scoped to one approved write and inherited across the shared Store executor hop.
+    @TaskLocal static var expectedWriteRevision: Int64?
+
+    static func current(in context: ModelContext) throws -> Int64 {
+        try metadata(in: context).revision
+    }
+
+    @discardableResult
+    static func increment(in context: ModelContext) throws -> Int64 {
+        let metadata = try metadata(in: context)
+        if let expectedWriteRevision, metadata.revision != expectedWriteRevision {
+            throw WriteError.revisionConflict
+        }
+        metadata.revision += 1
+        return metadata.revision
+    }
+
+    private static func metadata(in context: ModelContext) throws -> DatasetMetadataRecord {
+        var descriptor = FetchDescriptor<DatasetMetadataRecord>()
+        descriptor.fetchLimit = 1
+        if let existing = try context.fetch(descriptor).first {
+            return existing
+        }
+        let record = DatasetMetadataRecord()
+        context.insert(record)
+        return record
+    }
+}
+
 enum AppSchemaMigrationPlan: SchemaMigrationPlan {
     static var schemas: [any VersionedSchema.Type] {
         [
@@ -286,6 +416,7 @@ enum AppSchemaMigrationPlan: SchemaMigrationPlan {
             AppSchemaV4.self,
             AppSchemaV5.self,
             AppSchemaV6.self,
+            AppSchemaV7.self,
         ]
     }
 
@@ -301,6 +432,7 @@ enum AppSchemaMigrationPlan: SchemaMigrationPlan {
                 didMigrate: migratePaymentAttachmentsToOrderedItems
             ),
             .lightweight(fromVersion: AppSchemaV5.self, toVersion: AppSchemaV6.self),
+            .lightweight(fromVersion: AppSchemaV6.self, toVersion: AppSchemaV7.self),
         ]
     }
 

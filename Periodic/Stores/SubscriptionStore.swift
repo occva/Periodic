@@ -87,15 +87,18 @@ actor SubscriptionStore: ModelActor {
 
     func create(
         _ input: SubscriptionCreateInput,
-        historyPolicy: SubscriptionCreationHistoryPolicy = .recordInitialPeriod
+        historyPolicy: SubscriptionCreationHistoryPolicy = .recordInitialPeriod,
+        initialPayment: SubscriptionLinkedPaymentInput? = nil
     ) throws -> UUID {
         try commit {
+            let period = historyPolicy == .recordInitialPeriod ? initialPeriod(for: input) : nil
+            let payment = try initialPayment.map {
+                try linkedPayment($0, subscriptionID: input.id, kind: .initial, period: period)
+            }
             try sharingPersistence.set(input.sharing, subscriptionID: input.id, myMoney: input.money)
             modelContext.insert(SubscriptionRecord(input: input))
-            if historyPolicy == .recordInitialPeriod,
-               let period = initialPeriod(for: input) {
-                try insertPeriod(period)
-            }
+            if let period { try insertPeriod(period) }
+            if let payment { modelContext.insert(SubscriptionPaymentRecord(input: payment)) }
             return input.id
         }
     }
@@ -119,6 +122,18 @@ actor SubscriptionStore: ModelActor {
     }
 
     func fetchPeriods(for subscriptionID: UUID) throws -> [SubscriptionPeriodDTO] {
+        let loaded = try readPeriods(for: subscriptionID)
+        if loaded.result.items.isEmpty, let error = loaded.firstError { throw error }
+        return loaded.result.items
+    }
+
+    func loadPeriods(for subscriptionID: UUID) throws -> SubscriptionHistoryLoadResult<SubscriptionPeriodDTO> {
+        try readPeriods(for: subscriptionID).result
+    }
+
+    private func readPeriods(for subscriptionID: UUID) throws -> (
+        result: SubscriptionHistoryLoadResult<SubscriptionPeriodDTO>, firstError: (any Error)?
+    ) {
         let descriptor = FetchDescriptor<SubscriptionPeriodRecord>(
             predicate: #Predicate { $0.subscriptionID == subscriptionID },
             sortBy: [
@@ -127,26 +142,43 @@ actor SubscriptionStore: ModelActor {
             ]
         )
         let records = try modelContext.fetch(descriptor)
-        let sharingPlans = try sharingPersistence.plansByOwnerKey(in: .subscription(subscriptionID))
+        let sharingResult = try sharingPersistence.loadPeriodPlans(for: subscriptionID)
         var periods: [SubscriptionPeriodDTO] = []
+        var invalidRecordIDs: Set<UUID> = []
         var firstConversionError: (any Error)?
         for record in records {
             do {
-                periods.append(try makePeriodDTO(record, sharingPlans: sharingPlans))
+                guard !sharingResult.invalidPeriodIDs.contains(record.id) else {
+                    throw SubscriptionSharingError.invalidStoredPlan
+                }
+                periods.append(try makePeriodDTO(record, sharingPlans: sharingResult.plansByOwnerKey))
             } catch {
+                invalidRecordIDs.insert(record.id)
                 firstConversionError = firstConversionError ?? error
             }
-        }
-        if periods.isEmpty, !records.isEmpty, let firstConversionError {
-            throw firstConversionError
         }
         if firstConversionError != nil {
             AppLog.persistence.warning("Skipped invalid subscription period records while loading")
         }
-        return periods
+        return (
+            SubscriptionHistoryLoadResult(items: periods, invalidRecordIDs: invalidRecordIDs),
+            firstConversionError
+        )
     }
 
     func fetchPayments(for subscriptionID: UUID) throws -> [SubscriptionPaymentDTO] {
+        let loaded = try readPayments(for: subscriptionID)
+        if loaded.result.items.isEmpty, let error = loaded.firstError { throw error }
+        return loaded.result.items
+    }
+
+    func loadPayments(for subscriptionID: UUID) throws -> SubscriptionHistoryLoadResult<SubscriptionPaymentDTO> {
+        try readPayments(for: subscriptionID).result
+    }
+
+    private func readPayments(for subscriptionID: UUID) throws -> (
+        result: SubscriptionHistoryLoadResult<SubscriptionPaymentDTO>, firstError: (any Error)?
+    ) {
         let descriptor = FetchDescriptor<SubscriptionPaymentRecord>(
             predicate: #Predicate { $0.subscriptionID == subscriptionID },
             sortBy: [
@@ -159,6 +191,7 @@ actor SubscriptionStore: ModelActor {
             paymentIDs: Set(records.map(\.id))
         )
         var payments: [SubscriptionPaymentDTO] = []
+        var invalidRecordIDs: Set<UUID> = []
         var firstConversionError: (any Error)?
         for record in records {
             do {
@@ -167,16 +200,17 @@ actor SubscriptionStore: ModelActor {
                     attachmentReferences: attachmentReferences[record.id] ?? []
                 ))
             } catch {
+                invalidRecordIDs.insert(record.id)
                 firstConversionError = firstConversionError ?? error
             }
-        }
-        if payments.isEmpty, !records.isEmpty, let firstConversionError {
-            throw firstConversionError
         }
         if firstConversionError != nil {
             AppLog.persistence.warning("Skipped invalid subscription payment records while loading")
         }
-        return payments
+        return (
+            SubscriptionHistoryLoadResult(items: payments, invalidRecordIDs: invalidRecordIDs),
+            firstConversionError
+        )
     }
 
     func fetchDetail(for subscriptionID: UUID) throws -> SubscriptionDetailSnapshot {
@@ -230,13 +264,25 @@ actor SubscriptionStore: ModelActor {
         }
     }
 
-    func addPeriod(_ input: SubscriptionPeriodAddInput) throws {
+    func addPeriod(
+        _ input: SubscriptionPeriodAddInput,
+        payment: SubscriptionLinkedPaymentInput? = nil
+    ) throws {
         try commit {
             let subscription = try fetchSubscription(
                 id: input.period.subscriptionID,
                 expectedRevision: input.expectedSubscriptionRevision
             )
+            let payment = try payment.map {
+                try linkedPayment(
+                    $0,
+                    subscriptionID: subscription.id,
+                    kind: .manual,
+                    period: input.period
+                )
+            }
             try insertPeriod(input.period)
+            if let payment { modelContext.insert(SubscriptionPaymentRecord(input: payment)) }
             subscription.markHistoryChanged()
         }
     }
@@ -255,7 +301,12 @@ actor SubscriptionStore: ModelActor {
             case .replace(let plan):
                 sharing = plan
             }
-            try sharing?.validate(myMoney: input.money)
+            if let sharing {
+                guard let money = input.money else {
+                    throw StoreError.invalidStoredValue("period.money")
+                }
+                try sharing.validate(myMoney: money)
+            }
             try sharingPersistence.set(
                 sharing,
                 subscriptionID: period.subscriptionID,
@@ -609,6 +660,7 @@ actor SubscriptionStore: ModelActor {
             }
 
             if changedCount > 0 {
+                try DatasetRevisionPersistence.increment(in: modelContext)
                 try modelContext.save()
             }
             return changedCount
@@ -621,6 +673,7 @@ actor SubscriptionStore: ModelActor {
     private func commit<Value>(_ changes: () throws -> Value) throws -> Value {
         do {
             let value = try changes()
+            try DatasetRevisionPersistence.increment(in: modelContext)
             try modelContext.save()
             return value
         } catch {
@@ -661,7 +714,7 @@ actor SubscriptionStore: ModelActor {
         guard let record = try modelContext.fetch(descriptor).first else {
             throw StoreError.periodNotFound
         }
-        guard try makePeriodDTO(record) == original else {
+        guard record.revision == original.revision else {
             throw StoreError.revisionConflict
         }
         return record
@@ -707,6 +760,28 @@ actor SubscriptionStore: ModelActor {
         guard try modelContext.fetch(descriptor).first != nil else {
             throw StoreError.invalidPaymentPeriod
         }
+    }
+
+    private func linkedPayment(
+        _ input: SubscriptionLinkedPaymentInput,
+        subscriptionID: UUID,
+        kind: SubscriptionPaymentKind,
+        period: SubscriptionPeriodCreateInput?
+    ) throws -> SubscriptionPaymentCreateInput {
+        let payment = SubscriptionPaymentCreateInput(
+            id: UUID(),
+            subscriptionID: subscriptionID,
+            periodRecordID: period?.id,
+            kind: kind,
+            paymentDate: input.paymentDate,
+            money: input.money,
+            periodStart: period?.start,
+            periodEnd: period?.end,
+            note: input.note,
+            attachmentReferences: []
+        )
+        try validate(payment)
+        return payment
     }
 
     private func validate(_ input: SubscriptionPaymentCreateInput) throws {
@@ -807,14 +882,26 @@ actor SubscriptionStore: ModelActor {
         guard let billingKind = BillingKind(rawValue: record.billingKindRaw) else {
             throw StoreError.invalidStoredValue("period.billingKindRaw")
         }
-        guard let currency = CurrencyCode(rawValue: record.currencyCode),
-              currency.scale == record.currencyScale else {
-            throw StoreError.invalidStoredValue("period.currencyCode")
+        let money: Money?
+        switch (record.amountMinor, record.currencyCode, record.currencyScale) {
+        case (nil, nil, nil):
+            money = nil
+        case (.some(let amountMinor), .some(let currencyCode), .some(let currencyScale)):
+            guard let currency = CurrencyCode(rawValue: currencyCode),
+                  currency.scale == currencyScale else {
+                throw StoreError.invalidStoredValue("period.currencyCode")
+            }
+            money = Money(minorUnits: amountMinor, currency: currency)
+        default:
+            throw StoreError.invalidStoredValue("period.money")
         }
         guard let source = SubscriptionPeriodSource(rawValue: record.sourceRaw) else {
             throw StoreError.invalidStoredValue("period.sourceRaw")
         }
-        try sharing?.validate(myMoney: Money(minorUnits: record.amountMinor, currency: currency))
+        if let sharing {
+            guard let money else { throw StoreError.invalidStoredValue("period.money") }
+            try sharing.validate(myMoney: money)
+        }
         return SubscriptionPeriodDTO(
             id: record.id,
             subscriptionID: record.subscriptionID,
@@ -822,10 +909,13 @@ actor SubscriptionStore: ModelActor {
             cycleMonths: record.cycleMonths,
             start: LocalDate(dayNumber: record.startDay),
             end: record.endDay.map(LocalDate.init(dayNumber:)),
-            money: Money(minorUnits: record.amountMinor, currency: currency),
+            money: money,
             sharing: sharing,
+            note: record.note,
             source: source,
-            createdAt: record.createdAt
+            revision: record.revision,
+            createdAt: record.createdAt,
+            updatedAt: record.updatedAt == .distantPast ? record.createdAt : record.updatedAt
         )
     }
 
@@ -931,12 +1021,24 @@ actor SubscriptionStore: ModelActor {
     }
 
     private func insertPeriod(_ input: SubscriptionPeriodCreateInput) throws {
-        try sharingPersistence.set(
-            input.sharing,
-            subscriptionID: input.subscriptionID,
-            periodID: input.id,
-            myMoney: input.money
-        )
+        if let sharing = input.sharing {
+            guard let money = input.money else {
+                throw StoreError.invalidStoredValue("period.money")
+            }
+            try sharingPersistence.set(
+                sharing,
+                subscriptionID: input.subscriptionID,
+                periodID: input.id,
+                myMoney: money
+            )
+        } else if let money = input.money {
+            try sharingPersistence.set(
+                nil,
+                subscriptionID: input.subscriptionID,
+                periodID: input.id,
+                myMoney: money
+            )
+        }
         modelContext.insert(SubscriptionPeriodRecord(input: input))
     }
 

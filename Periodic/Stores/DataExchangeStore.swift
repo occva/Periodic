@@ -68,11 +68,14 @@ actor DataExchangeStore: ModelActor {
                     start: LocalDate(dayNumber: record.startDay),
                     end: record.endDay.map(LocalDate.init(dayNumber:)),
                     amountMinor: record.amountMinor,
-                    currency: try currency(record.currencyCode, scale: record.currencyScale),
+                    currency: try optionalCurrency(record.currencyCode, scale: record.currencyScale),
                     currencyScale: record.currencyScale,
                     source: try value(SubscriptionPeriodSource.self, raw: record.sourceRaw, field: "period.source"),
                     createdAt: record.createdAt,
-                    sharing: sharingPlans[SubscriptionSharingRecord.key(subscriptionID: record.subscriptionID, periodID: record.id)]
+                    sharing: sharingPlans[SubscriptionSharingRecord.key(subscriptionID: record.subscriptionID, periodID: record.id)],
+                    note: record.note,
+                    revision: record.revision,
+                    updatedAt: record.updatedAt == .distantPast ? record.createdAt : record.updatedAt
                 )
             }
             .sorted {
@@ -156,7 +159,8 @@ actor DataExchangeStore: ModelActor {
                     templateKey: $0.templateKey,
                     category: try value(ServiceCategory.self, raw: $0.categoryRaw, field: "assignment.category"),
                     customCategoryID: $0.customCategoryID,
-                    updatedAt: $0.updatedAt
+                    updatedAt: $0.updatedAt,
+                    revision: $0.revision
                 )
             }
             .sorted { $0.templateKey < $1.templateKey }
@@ -209,7 +213,10 @@ actor DataExchangeStore: ModelActor {
                 record.iconURLString = normalized
                 didChange = true
             }
-            if didChange { try modelContext.save() }
+            if didChange {
+                try DatasetRevisionPersistence.increment(in: modelContext)
+                try modelContext.save()
+            }
             return didChange
         } catch {
             modelContext.rollback()
@@ -250,7 +257,11 @@ actor DataExchangeStore: ModelActor {
             try value.sharing?.validate(myMoney: Money(minorUnits: value.amountMinor, currency: value.currency))
         }
         for value in imported.periods {
-            try value.sharing?.validate(myMoney: Money(minorUnits: value.amountMinor, currency: value.currency))
+            let money = try periodMoney(value)
+            if let sharing = value.sharing {
+                guard let money else { throw DataExchangeError.invalidRecord("拼车周期缺少金额") }
+                try sharing.validate(myMoney: money)
+            }
         }
         guard try digest() == expectedDigest else { throw DataExchangeError.stalePlan }
         do {
@@ -428,7 +439,7 @@ actor DataExchangeStore: ModelActor {
                         skipped += 1
                     }
                 } else {
-                    modelContext.insert(makeAssignment(incoming))
+                    modelContext.insert(try makeAssignment(incoming))
                     added += 1
                 }
             }
@@ -437,6 +448,9 @@ actor DataExchangeStore: ModelActor {
                 changedHistorySubscriptionIDs.contains(subscription.id)
                     && !updatedSubscriptionIDs.contains(subscription.id) {
                 subscription.markHistoryChanged()
+            }
+            if added > 0 || updated > 0 {
+                try DatasetRevisionPersistence.increment(in: modelContext)
             }
             try modelContext.save()
             return DataImportReceipt(added: added, updated: updated, skipped: skipped)
@@ -533,11 +547,14 @@ actor DataExchangeStore: ModelActor {
     }
 
     private func makePeriod(_ value: DataPackagePeriod) throws -> SubscriptionPeriodRecord {
+        let money = try periodMoney(value)
         try sharingPersistence.set(
-            value.sharing, subscriptionID: value.subscriptionID, periodID: value.id,
-            myMoney: Money(minorUnits: value.amountMinor, currency: value.currency)
+            value.sharing,
+            subscriptionID: value.subscriptionID,
+            periodID: value.id,
+            myMoney: money
         )
-        return SubscriptionPeriodRecord(
+        let record = SubscriptionPeriodRecord(
             input: SubscriptionPeriodCreateInput(
                 id: value.id,
                 subscriptionID: value.subscriptionID,
@@ -545,28 +562,37 @@ actor DataExchangeStore: ModelActor {
                 cycleMonths: value.cycleMonths,
                 start: value.start,
                 end: value.end,
-                money: Money(minorUnits: value.amountMinor, currency: value.currency),
+                money: money,
+                note: value.note ?? "",
                 source: value.source
             ),
             now: value.createdAt
         )
+        record.updatedAt = value.updatedAt ?? value.createdAt
+        return record
     }
 
     private func apply(_ value: DataPackagePeriod, to record: SubscriptionPeriodRecord) throws {
+        let money = try periodMoney(value)
         try sharingPersistence.set(
-            value.sharing, subscriptionID: value.subscriptionID, periodID: value.id,
-            myMoney: Money(minorUnits: value.amountMinor, currency: value.currency)
+            value.sharing,
+            subscriptionID: value.subscriptionID,
+            periodID: value.id,
+            myMoney: money
         )
         record.subscriptionID = value.subscriptionID
         record.billingKindRaw = value.billingKind.rawValue
         record.cycleMonths = value.cycleMonths
         record.startDay = value.start.dayNumber
         record.endDay = value.end?.dayNumber
-        record.amountMinor = value.amountMinor
-        record.currencyCode = value.currency.rawValue
-        record.currencyScale = value.currencyScale
+        record.amountMinor = money?.minorUnits
+        record.currencyCode = money?.currency.rawValue
+        record.currencyScale = money?.currency.scale
         record.sourceRaw = value.source.rawValue
+        record.note = value.note ?? ""
+        record.revision = max(record.revision + 1, 1)
         record.createdAt = value.createdAt
+        record.updatedAt = .now
     }
 
     private func makePayment(_ value: DataPackagePayment) -> SubscriptionPaymentRecord {
@@ -724,13 +750,13 @@ actor DataExchangeStore: ModelActor {
 
     private func makeAssignment(
         _ value: DataPackageBuiltinCategoryAssignment
-    ) -> BuiltinTemplateCategoryAssignmentRecord {
+    ) throws -> BuiltinTemplateCategoryAssignmentRecord {
         let record = BuiltinTemplateCategoryAssignmentRecord(
             templateKey: value.templateKey,
             assignment: assignment(value),
             now: value.updatedAt
         )
-        apply(value, to: record)
+        record.revision = try DatasetRevisionPersistence.current(in: modelContext) + 1
         return record
     }
 
@@ -740,6 +766,7 @@ actor DataExchangeStore: ModelActor {
     ) {
         record.categoryRaw = value.category.rawValue
         record.customCategoryID = value.customCategoryID
+        record.revision = max(record.revision + 1, 1)
         record.updatedAt = .now
     }
 
@@ -748,6 +775,26 @@ actor DataExchangeStore: ModelActor {
     ) -> TemplateCategoryAssignment {
         value.customCategoryID.map(TemplateCategoryAssignment.custom)
             ?? .builtin(value.category)
+    }
+
+    private func periodMoney(_ value: DataPackagePeriod) throws -> Money? {
+        switch (value.amountMinor, value.currency, value.currencyScale) {
+        case (nil, nil, nil):
+            return nil
+        case (.some(let amountMinor), .some(let currency), .some(let scale))
+            where currency.scale == scale && amountMinor >= 0:
+            return Money(minorUnits: amountMinor, currency: currency)
+        default:
+            throw DataExchangeError.invalidRecord("周期历史金额元数据无效")
+        }
+    }
+
+    private func optionalCurrency(_ raw: String?, scale: Int?) throws -> CurrencyCode? {
+        switch (raw, scale) {
+        case (nil, nil): return nil
+        case (.some(let raw), .some(let scale)): return try currency(raw, scale: scale)
+        default: throw DataExchangeError.invalidRecord("货币元数据不一致")
+        }
     }
 
     private func currency(_ raw: String, scale: Int) throws -> CurrencyCode {

@@ -18,11 +18,7 @@ struct DetailView: View {
                 DashboardView(session: session)
             case .templates:
                 TemplateLibraryView(presentation: .embedded) { input in
-                    guard let store = services.subscriptionStore else {
-                        throw DetailViewError.storeUnavailable
-                    }
-                    _ = try await store.create(input)
-                    services.notifySubscriptionDataChanged()
+                    _ = try await services.subscriptionMutations.create(input)
                     await session.reload(using: services)
                 }
             }

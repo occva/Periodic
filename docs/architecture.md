@@ -81,5 +81,8 @@ Store 的数据库操作保持同步 actor 方法，检查 revision/digest、修
 - [试用、取消计划与续费意图](extensions/5-试用取消计划与续费意图规格.md)
 - [变更记录与安全撤销](extensions/6-变更记录与安全撤销规格.md)
 - [拼车订阅](extensions/7-拼车订阅规格.md)
+- [MCP 服务完整 CRUD](extensions/8-MCP服务规格.md)
 
-扩展必须通过 Adapter 和 Service 接入，不能让文件格式、CloudKit 或 Provider SDK 反向渗透到 Domain、Store 或具体页面。未启用网络扩展时，应用保持现有本地行为。
+扩展必须通过 Adapter 和 Service 接入，不能让文件格式、CloudKit、MCP transport 或 Provider SDK 反向渗透到 Domain、Store 或具体页面。未启用网络扩展时，应用保持现有本地行为。
+
+MCP 的实现边界位于 `Services/MCP/`、`Models/MCP/`、`Features/MCP/` 与 `Views/MCP/`。本机 HTTP transport 只负责协议和认证；查询与确认后的写入继续经过 `AppServices` 装配的正式 Service/Store，共享唯一 `DatabaseSession`。

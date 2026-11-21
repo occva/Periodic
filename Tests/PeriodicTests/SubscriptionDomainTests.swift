@@ -1124,19 +1124,20 @@ struct SubscriptionDomainTests {
         )
         invalidRecord.currencyCode = "INVALID"
         container.mainContext.insert(invalidRecord)
-        container.mainContext.insert(
-            SubscriptionPeriodRecord(
-                input: SubscriptionPeriodCreateInput(
-                    id: existingPeriodID,
-                    subscriptionID: UUID(),
-                    billingKind: .lifetime,
-                    cycleMonths: nil,
-                    start: LocalDate(createdAt),
-                    end: nil,
-                    money: money
-                )
+        let legacyPeriod = SubscriptionPeriodRecord(
+            input: SubscriptionPeriodCreateInput(
+                id: existingPeriodID,
+                subscriptionID: UUID(),
+                billingKind: .lifetime,
+                cycleMonths: nil,
+                start: LocalDate(createdAt),
+                end: nil,
+                money: money
             )
         )
+        // Current input defaults are bounded; explicitly reproduce the legacy row.
+        legacyPeriod.endDay = nil
+        container.mainContext.insert(legacyPeriod)
         try container.mainContext.save()
         let store = SubscriptionStore(database: containerDatabase)
 

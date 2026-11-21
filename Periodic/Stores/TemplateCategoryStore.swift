@@ -21,6 +21,7 @@ actor TemplateCategoryStore: ModelActor {
         case duplicateName
         case notFound
         case revisionConflict
+        case deletionImpactChanged
 
         var errorDescription: String? {
             switch self {
@@ -28,6 +29,7 @@ actor TemplateCategoryStore: ModelActor {
             case .duplicateName: "已经存在同名分类。"
             case .notFound: "这个分类已不存在。"
             case .revisionConflict: "这个分类已在别处修改，请刷新后重试。"
+            case .deletionImpactChanged: "分类删除的影响已变化，请重新预览并确认。"
             }
         }
     }
@@ -77,19 +79,33 @@ actor TemplateCategoryStore: ModelActor {
             guard input.expectedRevision == nil else { throw StoreError.notFound }
             modelContext.insert(TemplateCategoryRecord(input: normalizedInput))
         }
+        try DatasetRevisionPersistence.increment(in: modelContext)
         try modelContext.save()
     }
 
-    func delete(id: UUID, expectedRevision: Int64) throws {
+    func deletionImpact(id: UUID) throws -> TemplateCategoryDeletionImpact {
+        let (templates, assignments) = try categoryReferences(id: id)
+        return deletionImpact(templates: templates, assignments: assignments)
+    }
+
+    func delete(
+        id: UUID,
+        expectedRevision: Int64,
+        expectedImpact: TemplateCategoryDeletionImpact? = nil
+    ) throws {
         do {
-            try deleteChanges(id: id, expectedRevision: expectedRevision)
+            try deleteChanges(id: id, expectedRevision: expectedRevision, expectedImpact: expectedImpact)
         } catch {
             modelContext.rollback()
             throw error
         }
     }
 
-    private func deleteChanges(id: UUID, expectedRevision: Int64) throws {
+    private func deleteChanges(
+        id: UUID,
+        expectedRevision: Int64,
+        expectedImpact: TemplateCategoryDeletionImpact?
+    ) throws {
         let categories = try modelContext.fetch(FetchDescriptor<TemplateCategoryRecord>())
         guard let category = categories.first(where: { $0.id == id }) else {
             throw StoreError.notFound
@@ -98,21 +114,44 @@ actor TemplateCategoryStore: ModelActor {
             throw StoreError.revisionConflict
         }
 
-        let templates = try modelContext.fetch(FetchDescriptor<ServiceTemplateRecord>())
-        for template in templates where template.customCategoryID == id {
+        let (templates, assignments) = try categoryReferences(id: id)
+        if let expectedImpact, expectedImpact != deletionImpact(templates: templates, assignments: assignments) {
+            throw StoreError.deletionImpactChanged
+        }
+        for template in templates {
             template.customCategoryID = nil
             template.categoryRaw = ServiceCategory.other.rawValue
             template.revision += 1
             template.updatedAt = Date()
         }
 
-        let builtinAssignments = try modelContext.fetch(
-            FetchDescriptor<BuiltinTemplateCategoryAssignmentRecord>()
-        )
-        for assignment in builtinAssignments where assignment.customCategoryID == id {
+        for assignment in assignments {
             assignment.apply(.builtin(.other))
         }
         modelContext.delete(category)
+        try DatasetRevisionPersistence.increment(in: modelContext)
         try modelContext.save()
+    }
+
+    private func categoryReferences(id: UUID) throws -> (
+        [ServiceTemplateRecord], [BuiltinTemplateCategoryAssignmentRecord]
+    ) {
+        let templates = try modelContext.fetch(FetchDescriptor<ServiceTemplateRecord>(
+            predicate: #Predicate { $0.customCategoryID == id }
+        ))
+        let assignments = try modelContext.fetch(FetchDescriptor<BuiltinTemplateCategoryAssignmentRecord>(
+            predicate: #Predicate { $0.customCategoryID == id }
+        ))
+        return (templates, assignments)
+    }
+
+    private func deletionImpact(
+        templates: [ServiceTemplateRecord],
+        assignments: [BuiltinTemplateCategoryAssignmentRecord]
+    ) -> TemplateCategoryDeletionImpact {
+        TemplateCategoryDeletionImpact(
+            templateRevisions: Dictionary(uniqueKeysWithValues: templates.map { ($0.id, $0.revision) }),
+            builtinAssignmentRevisions: Dictionary(uniqueKeysWithValues: assignments.map { ($0.templateKey, $0.revision) })
+        )
     }
 }

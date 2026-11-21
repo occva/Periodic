@@ -312,8 +312,7 @@ final class WindowSession {
             }
             loadError = nil
             if result.invalidRecordCount == 0 {
-                await services.reconcileSubscriptionNotifications(
-                    subscriptions: subscriptions,
+                services.enqueueSubscriptionNotificationReconciliation(
                     referenceDate: referenceDate
                 )
             }
