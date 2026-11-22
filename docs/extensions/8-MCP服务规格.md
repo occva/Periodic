@@ -280,7 +280,7 @@ MCPProtocolRouter / ToolCatalog / Authorization
 ### 9.2 日期与时间
 
 - 业务日期：严格 `YYYY-MM-DD`。
-- 审计时间：RFC 3339 UTC 时间戳。
+- 审计时间及操作过期时间（如 `createdAt`、`updatedAt`、`expiresAt`）：RFC 3339 UTC 字符串，以 `Z` 结尾；不返回 Foundation 数值时间戳。
 - 客户端不得提交带时区的业务日期。
 - 非法日期、闰年错误和不存在的月份日期直接拒绝。
 
@@ -760,6 +760,7 @@ Apple 图标流程只在用户明确要求且客户端拥有 `appleIcons.search`
 | `DATASET_CHANGED` | dataset ID 或 revision 已变化 |
 | `INVALID_FIELD_VALUE` | 字段值违反 schema 或领域约束 |
 | `INVALID_DATE` | 日期格式或日期关系无效 |
+| `RENEWAL_NOT_DUE` | 已开启自动续费的周期订阅尚未达到续费确认日期 |
 | `INVALID_MONEY` | 金额、币种、精度或溢出无效 |
 | `RELATIONSHIP_INVALID` | 父子关系或周期关联无效 |
 | `POSSIBLE_DUPLICATE` | 需要用户确认的重复警告，不直接写入 |
@@ -774,6 +775,8 @@ Apple 图标流程只在用户明确要求且客户端拥有 `appleIcons.search`
 | `INTERNAL_ERROR` | 未分类内部失败，正式数据未部分提交 |
 
 错误不得包含完整备注、付款明细、绝对路径、token、数据库 URL、底层 SQL 或 SwiftData 调试描述。
+
+续费提案准备与批准使用同一套领域错误映射：未启用自动续费或不满足订阅类型/管理状态条件时返回 `INVALID_FIELD_VALUE`，尚未到续费日期时返回 `RENEWAL_NOT_DUE`，并提供具体业务提示；不以 `INTERNAL_ERROR` 代替可预期的业务拒绝。准备失败不得创建待确认提案或修改业务数据。
 
 ## 18. 设置与原生界面
 

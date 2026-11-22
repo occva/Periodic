@@ -154,7 +154,7 @@ final class MCPToolCallService {
     }
 
     private func encoded<Value: Encodable>(_ value: Value) async throws -> MCPJSONValue {
-        try MCPJSONValue(value)
+        try decoder.decode(MCPJSONValue.self, from: encoder.encode(value))
     }
 
     private func envelope(

@@ -256,6 +256,57 @@ struct MCPQueryRegressionTests {
         }
     }
 
+    @Test func toolTimestampsUseUTCStringsWithoutChangingBusinessDates() async throws {
+        try await withFixture { services, context, token in
+            let expiry = try LocalDate(iso8601Text: "2026-12-31")
+            let subscription = try await createSubscription(services, name: "Dates", expiry: expiry)
+            let detail = try await callData(
+                .getSubscription, arguments: ["subscriptionID": .string(subscription.id.uuidString)],
+                services: services, context: context, token: token
+            )
+            let page = try await callData(
+                .searchSubscriptions, arguments: [:],
+                services: services, context: context, token: token
+            )
+            let items = try #require(page["items"])
+            guard case .array(let rows) = items,
+                  case .object(let row)? = rows.first else {
+                Issue.record("Expected subscription page")
+                return
+            }
+            let formatter = ISO8601DateFormatter()
+            for values in [detail, row] {
+                for (key, expected) in [
+                    ("createdAt", subscription.createdAt), ("updatedAt", subscription.updatedAt)
+                ] {
+                    guard case .string(let text)? = values[key] else {
+                        Issue.record("Expected RFC 3339 timestamp for \(key)")
+                        continue
+                    }
+                    let date = try #require(formatter.date(from: text))
+                    #expect(text.hasSuffix("Z"))
+                    #expect(abs(date.timeIntervalSince(expected)) < 1)
+                }
+                #expect(values["expiry"] == .string("2026-12-31"))
+            }
+            let proposal = try await callData(
+                .prepareCreateTemplateCategory,
+                arguments: ["idempotencyKey": .string(UUID().uuidString), "name": .string("Dates")],
+                services: services, context: context, token: token
+            )
+            guard case .string(let rawID)? = proposal["operationID"],
+                  let id = UUID(uuidString: rawID),
+                  case .string(let expiresAt)? = proposal["expiresAt"] else {
+                Issue.record("Expected RFC 3339 proposal expiry")
+                return
+            }
+            let operation = try await services.mcpMutations.operation(id: id, clientID: context.client.id)
+            let expiration = try #require(formatter.date(from: expiresAt))
+            #expect(expiresAt.hasSuffix("Z"))
+            #expect(abs(expiration.timeIntervalSince(operation.expiresAt)) < 1)
+        }
+    }
+
     private func createSubscription(
         _ services: AppServices,
         name: String,

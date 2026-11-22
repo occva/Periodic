@@ -87,7 +87,12 @@ final class MCPMutationCoordinator {
         }
         try Task.checkCancellation()
         try await validateDatasetRevision(arguments.expectedDatasetRevision)
-        let plan = try await validateAndDescribe(tool: tool, arguments: arguments, context: context)
+        let plan: MCPMutationPlan
+        do {
+            plan = try await validateAndDescribe(tool: tool, arguments: arguments, context: context)
+        } catch {
+            throw map(error)
+        }
         let generatedID = Self.generatesEntityID(tool) ? UUID() : nil
         let payload = MCPStoredMutationPayload(
             arguments: arguments,

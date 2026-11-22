@@ -139,6 +139,60 @@ struct MCPPeriodRenewalIntegrityTests {
         }
     }
 
+    @Test(arguments: [false, true])
+    func rejectedRenewalReturnsBusinessErrorWithoutCreatingProposal(automaticallyRenews: Bool) async throws {
+        try await withFixture { services, context, token in
+            let expiry = try #require(LocalDate.today.addingDays(1))
+            let id = UUID()
+            try await services.subscriptionMutations.create(SubscriptionCreateInput(
+                id: id, name: "Ineligible renewal", symbolName: "calendar",
+                iconResourceName: nil, iconURLString: nil, category: .tools,
+                managementState: .active, billingKind: .recurring,
+                periodStart: .today, expiry: expiry, cycleMonths: 1,
+                money: Money(minorUnits: 1_000, currency: .cny), note: "",
+                reminderEnabled: false, automaticallyRenews: automaticallyRenews
+            ))
+            let before = try await services.automationQueries.datasetMetadata()
+            let request = try JSONDecoder().decode(MCPProtocolRequest.self, from: JSONEncoder().encode(
+                MCPJSONValue.object([
+                    "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                    "params": .object([
+                        "name": .string(MCPToolName.prepareRenewSubscription.rawValue),
+                        "arguments": .object([
+                            "idempotencyKey": .string(UUID().uuidString),
+                            "subscriptionID": .string(id.uuidString), "expectedRevision": "1",
+                            "expiry": .string(expiry.iso8601Text), "cycleMonths": 1,
+                            "amount": "10.00", "currency": "CNY"
+                        ])
+                    ])
+                ])
+            ))
+            let response = await MCPProtocolRouter(services: services).route(request, bearerToken: token)
+            #expect(response.status == 200)
+            let body = try #require(response.body)
+            let json = try JSONDecoder().decode(MCPJSONValue.self, from: body)
+            guard case .object(let envelope) = json,
+                  case .object(let result)? = envelope["result"],
+                  case .object(let output)? = result["structuredContent"],
+                  case .object(let error)? = output["error"] else {
+                Issue.record("Expected structured MCP business error")
+                return
+            }
+            #expect(result["isError"] == .bool(true))
+            let expected: MCPBusinessErrorCode = automaticallyRenews ? .renewalNotDue : .invalidFieldValue
+            #expect(error["code"] == .string(expected.rawValue))
+            guard case .string(let message)? = error["message"] else {
+                Issue.record("Expected actionable renewal error")
+                return
+            }
+            let ruleError: SubscriptionRenewalRule.RuleError = automaticallyRenews ? .notDue : .unavailable
+            #expect(message == ruleError.localizedDescription)
+            #expect(await services.mcpProposals.pendingOperations().isEmpty)
+            let after = try await services.automationQueries.datasetMetadata()
+            #expect(after.revision == before.revision)
+        }
+    }
+
     @Test func normalizedRenewalRetainsDateAcrossMidnightAndRejectsInvalidActualPayments() async throws {
         try await withFixture { services, _, _ in
             let subscription = try await createSubscription(services, renews: true)
