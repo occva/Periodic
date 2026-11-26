@@ -44,6 +44,8 @@ struct LocalDate: Hashable, Comparable, Codable, Sendable {
     }
 
     var year: Int { dateComponents.year ?? 1970 }
+    var month: Int { dateComponents.month ?? 1 }
+    var day: Int { dateComponents.day ?? 1 }
 
     var iso8601Text: String {
         let components = dateComponents

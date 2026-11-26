@@ -14,7 +14,9 @@ RESULT_PATH="$RESULT_DIRECTORY/$(date +%Y%m%d-%H%M%S)-$$.xcresult"
 METRICS_PATH="${RESULT_PATH%.xcresult}-metrics.json"
 ARCHITECTURE="$(uname -m)"
 OS_VERSION="$(sw_vers -productVersion)"
-XCODE_BUILD="$(xcodebuild -version | awk '/Build version/ { print $3 }')"
+XCODE_BUILD="$(xcodebuild -version | awk '/Build version/ { print $3}')"
+SUBSCRIPTION_TEST="SubscriptionPerformanceTests/testThousandSubscriptionAnalyticsPerformance()"
+PAYMENT_TEST="SubscriptionPerformanceTests/testTenThousandPaymentReportPerformance()"
 
 mkdir -p "$RESULT_DIRECTORY"
 
@@ -29,6 +31,7 @@ xcodebuild -quiet \
   -parallel-testing-enabled NO \
   -enableCodeCoverage NO \
   -only-testing:PeriodicTests/SubscriptionPerformanceTests/testThousandSubscriptionAnalyticsPerformance \
+  -only-testing:PeriodicTests/SubscriptionPerformanceTests/testTenThousandPaymentReportPerformance \
   ENABLE_TESTABILITY=YES \
   SWIFT_ACTIVE_COMPILATION_CONDITIONS=TEST_SUPPORT \
   ENABLE_HARDENED_RUNTIME=NO \
@@ -47,21 +50,28 @@ fi
 xcrun xcresulttool get test-results metrics --path "$RESULT_PATH" > "$METRICS_PATH"
 
 metric_average() {
-  local identifier="$1"
-  jq -er --arg identifier "$identifier" '
+  local test_identifier="$1"
+  local metric_identifier="$2"
+  jq -er --arg test_identifier "$test_identifier" --arg metric_identifier "$metric_identifier" '
     [
       .[]
+      | select(.testIdentifier == $test_identifier)
       | .testRuns[]
       | .metrics[]
-      | select(.identifier == $identifier)
+      | select(.identifier == $metric_identifier)
       | .measurements[]
     ]
-    | if length == 0 then error("missing metric: " + $identifier) else add / length end
+    | if length == 0
+      then error("missing metric: " + $test_identifier + " / " + $metric_identifier)
+      else add / length
+      end
   ' "$METRICS_PATH"
 }
 
-CLOCK_AVERAGE="$(metric_average com.apple.dt.XCTMetric_Clock.time.monotonic)"
-INSTRUCTION_AVERAGE="$(metric_average com.apple.dt.XCTMetric_CPU.instructions_retired)"
+SUBSCRIPTION_CLOCK="$(metric_average "$SUBSCRIPTION_TEST" com.apple.dt.XCTMetric_Clock.time.monotonic)"
+SUBSCRIPTION_INSTRUCTIONS="$(metric_average "$SUBSCRIPTION_TEST" com.apple.dt.XCTMetric_CPU.instructions_retired)"
+PAYMENT_CLOCK="$(metric_average "$PAYMENT_TEST" com.apple.dt.XCTMetric_Clock.time.monotonic)"
+PAYMENT_INSTRUCTIONS="$(metric_average "$PAYMENT_TEST" com.apple.dt.XCTMetric_CPU.instructions_retired)"
 
 record_baseline() {
   local baseline_directory
@@ -73,25 +83,32 @@ record_baseline() {
     --arg architecture "$ARCHITECTURE" \
     --arg operatingSystem "$OS_VERSION" \
     --arg xcodeBuild "$XCODE_BUILD" \
-    --argjson clockAverage "$CLOCK_AVERAGE" \
-    --argjson instructionAverage "$INSTRUCTION_AVERAGE" \
+    --argjson subscriptionClock "$SUBSCRIPTION_CLOCK" \
+    --argjson subscriptionInstructions "$SUBSCRIPTION_INSTRUCTIONS" \
+    --argjson paymentClock "$PAYMENT_CLOCK" \
+    --argjson paymentInstructions "$PAYMENT_INSTRUCTIONS" \
     '{
-      schemaVersion: 1,
-      testIdentifier: "SubscriptionPerformanceTests/testThousandSubscriptionAnalyticsPerformance()",
+      schemaVersion: 2,
       configuration: "Release",
       environment: {
         architecture: $architecture,
         operatingSystem: $operatingSystem,
         xcodeBuild: $xcodeBuild
       },
-      metrics: {
-        clockMonotonicSeconds: {
-          average: $clockAverage,
-          maximumRegressionPercent: 25
+      tests: {
+        subscriptionAnalytics: {
+          testIdentifier: "SubscriptionPerformanceTests/testThousandSubscriptionAnalyticsPerformance()",
+          metrics: {
+            clockMonotonicSeconds: { average: $subscriptionClock, maximumRegressionPercent: 25 },
+            cpuInstructionsRetiredKiloInstructions: { average: $subscriptionInstructions, maximumRegressionPercent: 15 }
+          }
         },
-        cpuInstructionsRetiredKiloInstructions: {
-          average: $instructionAverage,
-          maximumRegressionPercent: 15
+        paymentReport: {
+          testIdentifier: "SubscriptionPerformanceTests/testTenThousandPaymentReportPerformance()",
+          metrics: {
+            clockMonotonicSeconds: { average: $paymentClock, maximumRegressionPercent: 25 },
+            cpuInstructionsRetiredKiloInstructions: { average: $paymentInstructions, maximumRegressionPercent: 15 }
+          }
         }
       }
     }' > "$temporary_path"
@@ -125,38 +142,25 @@ fi
 check_metric() {
   local label="$1"
   local current="$2"
-  local baseline_key="$3"
+  local test_key="$3"
+  local metric_key="$4"
   local baseline
   local regression_percent
   local limit
 
-  baseline="$(jq -er ".metrics.$baseline_key.average" "$BASELINE_PATH")"
-  regression_percent="$(
-    jq -er ".metrics.$baseline_key.maximumRegressionPercent" "$BASELINE_PATH"
-  )"
-  limit="$(
-    awk -v baseline="$baseline" -v percent="$regression_percent" \
-      'BEGIN { printf "%.12f", baseline * (1 + percent / 100) }'
-  )"
+  baseline="$(jq -er ".tests.$test_key.metrics.$metric_key.average" "$BASELINE_PATH")"
+  regression_percent="$(jq -er ".tests.$test_key.metrics.$metric_key.maximumRegressionPercent" "$BASELINE_PATH")"
+  limit="$(awk -v baseline="$baseline" -v percent="$regression_percent" 'BEGIN { printf "%.12f", baseline * (1 + percent / 100) }')"
 
-  printf '%s: current %.6f, baseline %.6f, limit %.6f\n' \
-    "$label" "$current" "$baseline" "$limit"
+  printf '%s: current %.6f, baseline %.6f, limit %.6f\n' "$label" "$current" "$baseline" "$limit"
   awk -v current="$current" -v limit="$limit" 'BEGIN { exit !(current <= limit) }'
 }
 
 FAILED=0
-if ! check_metric \
-  "Clock seconds" \
-  "$CLOCK_AVERAGE" \
-  clockMonotonicSeconds; then
-  FAILED=1
-fi
-if ! check_metric \
-  "CPU retired kI" \
-  "$INSTRUCTION_AVERAGE" \
-  cpuInstructionsRetiredKiloInstructions; then
-  FAILED=1
-fi
+if ! check_metric "Subscription clock seconds" "$SUBSCRIPTION_CLOCK" subscriptionAnalytics clockMonotonicSeconds; then FAILED=1; fi
+if ! check_metric "Subscription CPU retired kI" "$SUBSCRIPTION_INSTRUCTIONS" subscriptionAnalytics cpuInstructionsRetiredKiloInstructions; then FAILED=1; fi
+if ! check_metric "Payment report clock seconds" "$PAYMENT_CLOCK" paymentReport clockMonotonicSeconds; then FAILED=1; fi
+if ! check_metric "Payment report CPU retired kI" "$PAYMENT_INSTRUCTIONS" paymentReport cpuInstructionsRetiredKiloInstructions; then FAILED=1; fi
 
 if [[ $FAILED -ne 0 ]]; then
   echo "Performance regression exceeded the recorded tolerance." >&2

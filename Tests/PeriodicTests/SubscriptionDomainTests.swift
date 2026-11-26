@@ -51,6 +51,8 @@ struct SubscriptionDomainTests {
         defaults.set(true, forKey: PreferenceKey.usesCurrencySymbols)
 
         #expect(AppDestination.dashboard.title == "Home")
+        #expect(AppDestination.calendar.title == "Calendar")
+        #expect(AppDestination.report.title == "Report")
         #expect(TimelineRange.sixMonths.title == "6 Months")
         #expect(TimelineRange.threeYears.title == "3 Years")
         #expect(AppPreferenceValues.defaultCurrency == .usd)
@@ -58,8 +60,8 @@ struct SubscriptionDomainTests {
     }
 
     @Test func mainSidebarOrderAndTitlesMatchProductNavigation() {
-        #expect(AppDestination.allCases == [.dashboard, .timeline, .overview, .templates])
-        #expect(AppDestination.allCases.map(\.title) == ["首页", "时间轴视图", "表格视图", "模板管理"])
+        #expect(AppDestination.allCases == [.dashboard, .calendar, .report, .timeline, .overview, .templates])
+        #expect(AppDestination.allCases.map(\.title) == ["首页", "日历", "报告", "时间轴视图", "表格视图", "模板管理"])
     }
 
     @Test func builtinCatalogContainsOnlyTemplatesWithBundledIcons() throws {

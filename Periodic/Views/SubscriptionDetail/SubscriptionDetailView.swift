@@ -94,34 +94,20 @@ struct SubscriptionDetailView: View {
             )
             .disabled(periodDraft != nil || isSavingPeriod || isDeletingPeriod || isDeletingPayment || isEditingSharing)
             Divider()
-            HStack {
-                Picker("详情内容", selection: $selectedSection) {
-                    ForEach(SubscriptionDetailSection.allCases.filter {
-                        $0 != .sharing || canShowSharing
-                    }) { section in
-                        Text(section.title).tag(section)
-                            .accessibilityIdentifier("subscription-detail-section-" + section.rawValue)
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 14) {
+                    if !isLoading {
+                        detailOverview
                     }
+                    sectionControls
+                    detailContent
+                        .frame(minHeight: detailContentMinimumHeight)
                 }
-                .labelsHidden()
-                .pickerStyle(.segmented)
-                .fixedSize()
-                if selectedSection != .sharing {
-                    Text(summaryTitle)
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                }
-                Spacer()
-                primaryHistoryAction
-                    .buttonStyle(.glass)
+                .padding(.horizontal, 20)
+                .padding(.vertical, 14)
             }
-            .padding(.horizontal, 20)
-            .padding(.vertical, 12)
-            .disabled(
-                periodDraft != nil || isSavingPeriod || isDeletingPeriod || isDeletingPayment || isEditingSharing
-            )
-            Divider()
-            detailContent
+            .scrollIndicators(.automatic)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
             if !isEditingSharing {
                 Divider()
                 HStack {
@@ -146,7 +132,7 @@ struct SubscriptionDetailView: View {
                 .padding(16)
             }
         }
-        .frame(minWidth: 760, idealWidth: 960, minHeight: 520, idealHeight: 620)
+        .frame(minWidth: 900, idealWidth: 1080, minHeight: 620, idealHeight: 760)
         .presentationSizing(.fitted)
         .interactiveDismissDisabled(isEditingSharing || periodDraft != nil)
         .task(id: subscription.id) { await reload() }
@@ -248,6 +234,52 @@ struct SubscriptionDetailView: View {
         .accessibilityIdentifier("subscription-detail")
     }
 
+    private var detailAnalytics: SubscriptionDetailAnalytics {
+        SubscriptionDetailAnalytics(
+            subscription: currentSubscription,
+            periods: periods,
+            payments: payments,
+            referenceDate: .today
+        )
+    }
+
+    private var detailOverview: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            SubscriptionDetailSummaryView(analytics: detailAnalytics)
+            SubscriptionCurrentPeriodProgressView(analytics: detailAnalytics)
+            SubscriptionPaymentTrendView(analytics: detailAnalytics)
+        }
+    }
+
+    private var sectionControls: some View {
+        HStack {
+            Picker("详情内容", selection: $selectedSection) {
+                ForEach(SubscriptionDetailSection.allCases.filter {
+                    $0 != .sharing || canShowSharing
+                }) { section in
+                    Text(section.title).tag(section)
+                        .accessibilityIdentifier("subscription-detail-section-" + section.rawValue)
+                }
+            }
+            .labelsHidden()
+            .pickerStyle(.segmented)
+            .fixedSize()
+            if selectedSection != .sharing {
+                Text(summaryTitle).font(.callout).foregroundStyle(.secondary)
+            }
+            Spacer()
+            primaryHistoryAction.buttonStyle(.glass)
+        }
+        .disabled(periodDraft != nil || isSavingPeriod || isDeletingPeriod || isDeletingPayment || isEditingSharing)
+    }
+    private var detailContentMinimumHeight: CGFloat {
+        switch selectedSection {
+        case .periods, .activity: 300
+        case .sharing: 420
+        }
+    }
+
+
     @ViewBuilder
     private var detailContent: some View {
         switch selectedSection {
@@ -311,11 +343,12 @@ struct SubscriptionDetailView: View {
             .disabled(isDeletingPayment || isLoading)
         }
     }
-
     private var dismissButtonTitle: String {
         guard let periodDraft else { return AppLocalization.string("关闭") }
         return AppLocalization.string(periodDraft.isCreating ? "取消添加" : "取消编辑")
     }
+
+
 
     private func beginPeriodCreation() {
         guard periodDraft == nil else { return }

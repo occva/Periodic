@@ -454,27 +454,120 @@ struct SubscriptionAnalyticsTests {
     @Test func developmentDatasetContainsMultipleSubscriptionOccurrences() async throws {
         let controller = PersistenceController()
         let container = try controller.makeContainer(
-            schema: Schema([SubscriptionSharingRecord.self, SubscriptionRecord.self, SubscriptionPeriodRecord.self]),
+            schema: Schema([
+                SubscriptionSharingRecord.self,
+                SubscriptionRecord.self,
+                SubscriptionPeriodRecord.self,
+                SubscriptionPaymentRecord.self,
+                SubscriptionPaymentAttachmentRecord.self,
+                SubscriptionPaymentAttachmentItemRecord.self,
+            ]),
             inMemory: true
         )
         let containerDatabase = DatabaseSession(modelContainer: container)
         let store = SubscriptionStore(database: containerDatabase)
         let inputs = DevelopmentSubscriptionDataset.make(referenceDate: anchor, count: 20)
-        let historicalPeriods = DevelopmentSubscriptionDataset.makeHistoricalPeriods(for: inputs)
+        let history = DevelopmentSubscriptionDataset.makeHistory(
+            for: inputs,
+            referenceDate: anchor
+        )
 
-        try await store.create(inputs, additionalPeriods: historicalPeriods)
+        try await store.create(
+            inputs,
+            additionalPeriods: history.periods,
+            payments: history.payments,
+            recordsInitialPeriods: false
+        )
 
         let subscriptionWithHistory = try #require(
             inputs.enumerated().first { pair in
-                pair.offset % 5 == 4
+                pair.offset % 7 == 6
                     && pair.element.periodStart != nil
                     && pair.element.expiry != nil
             }?.element
         )
         let periods = try await store.fetchPeriods(for: subscriptionWithHistory.id)
-        #expect(periods.count == 5)
+        #expect(periods.count == 7)
         #expect(periods.map(\.start) == periods.map(\.start).sorted())
+        let loadedPayments = try await store.loadAllPayments()
+        #expect(loadedPayments.invalidRecordCount == 0)
+        #expect(loadedPayments.items.count == history.payments.count)
+        #expect(Set(loadedPayments.items.map(\.money.currency)).count > 1)
+        #expect(Set(loadedPayments.items.map(\.paymentDate.month)).count > 1)
+        #expect(Set(loadedPayments.items.map(\.paymentDate.year)).count > 1)
+        #expect(loadedPayments.items.allSatisfy { $0.paymentDate <= anchor })
+
+        let periodsByID = Dictionary(uniqueKeysWithValues: history.periods.map { ($0.id, $0) })
+        #expect(history.payments.allSatisfy { payment in
+            guard let periodID = payment.periodRecordID,
+                  let period = periodsByID[periodID] else {
+                return false
+            }
+            return period.subscriptionID == payment.subscriptionID
+                && payment.paymentDate == period.start
+                && payment.periodStart == period.start
+                && payment.periodEnd == period.end
+        })
+        let activities = try await store.loadPaymentActivities()
+        #expect(activities.invalidRecordCount == 0)
+        #expect(activities.items.count == history.payments.count)
+        #expect(activities.items.allSatisfy { $0.attachmentCount == 0 })
+
     }
+    @Test func developmentHistoryKeepsMonthEndPeriodsContiguous() throws {
+        let start = try LocalDate(iso8601Text: "2026-03-31")
+        let end = try LocalDate(iso8601Text: "2026-04-29")
+        let subscription = SubscriptionCreateInput(
+            id: UUID(),
+            name: "Month end",
+            symbolName: "calendar",
+            iconResourceName: nil,
+            iconURLString: nil,
+            category: .tools,
+            managementState: .active,
+            billingKind: .recurring,
+            periodStart: start,
+            expiry: end,
+            cycleMonths: 1,
+            money: Money(minorUnits: 1_000, currency: .cny),
+            note: "",
+            reminderEnabled: false,
+            automaticallyRenews: false
+        )
+
+        let filler = (0..<6).map { index in
+            SubscriptionCreateInput(
+                id: UUID(),
+                name: "Filler \(index)",
+                symbolName: "calendar",
+                iconResourceName: nil,
+                iconURLString: nil,
+                category: .tools,
+                managementState: .active,
+                billingKind: .recurring,
+                periodStart: start,
+                expiry: end,
+                cycleMonths: 1,
+                money: Money(minorUnits: 1_000, currency: .cny),
+                note: "",
+                reminderEnabled: false,
+                automaticallyRenews: false
+            )
+        }
+        let history = DevelopmentSubscriptionDataset.makeHistory(
+            for: filler + [subscription],
+            referenceDate: end
+        )
+        let periods = history.periods
+            .filter { $0.subscriptionID == subscription.id }
+            .sorted { $0.start < $1.start }
+
+        #expect(periods.count == 7)
+        #expect(zip(periods, periods.dropFirst()).allSatisfy { lhs, rhs in
+            lhs.end?.addingDays(1) == rhs.start
+        })
+    }
+
 
     private func makeInput(
         name: String,

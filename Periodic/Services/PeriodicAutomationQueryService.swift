@@ -133,6 +133,13 @@ final class PeriodicAutomationQueryService {
         return try await store.loadPayments(for: subscriptionID)
     }
 
+    func paymentActivities() async throws -> SubscriptionHistoryLoadResult<SubscriptionPaymentActivityDTO> {
+        guard let store = services.subscriptionStore else {
+            throw AutomationServiceError.storeUnavailable
+        }
+        return try await store.loadPaymentActivities()
+    }
+
     func templates() async throws -> AutomationTemplateSnapshot {
         guard let userStore = services.templateStore,
               let assignmentStore = services.builtinTemplateCategoryStore,

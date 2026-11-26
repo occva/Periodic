@@ -44,6 +44,19 @@ struct SubscriptionPaymentDTO: Identifiable, Hashable, Sendable {
     let createdAt: Date
     let updatedAt: Date
 }
+struct SubscriptionPaymentActivityDTO: Identifiable, Hashable, Sendable {
+    let id: UUID
+    let subscriptionID: UUID
+    let kind: SubscriptionPaymentKind
+    let paymentDate: LocalDate
+    let money: Money
+    let periodStart: LocalDate?
+    let periodEnd: LocalDate?
+    let note: String
+    let attachmentCount: Int
+    let createdAt: Date
+}
+
 
 struct SubscriptionPaymentCreateInput: Sendable {
     let id: UUID

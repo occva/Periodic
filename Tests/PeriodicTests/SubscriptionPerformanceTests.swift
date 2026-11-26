@@ -29,6 +29,85 @@ final class SubscriptionPerformanceTests: XCTestCase {
         XCTAssertEqual(classifiedCount, items.count)
         XCTAssertGreaterThan(renderedItemCount, 0)
     }
+    func testTenThousandPaymentReportPerformance() {
+        let referenceDate = LocalDate(dayNumber: 20_468)
+        let items = makePaymentItems(referenceDate: referenceDate, count: 10_000)
+        let snapshot = PaymentActivitySnapshot(
+            items: items,
+            invalidRecordCount: 0,
+            referenceDate: referenceDate
+        )
+        var reportItemCount = 0
+        var heatmapCellCount = 0
+
+        let options = XCTMeasureOptions()
+        options.iterationCount = 5
+        measure(
+            metrics: [XCTClockMetric(), XCTCPUMetric(), XCTMemoryMetric()],
+            options: options
+        ) {
+            let report = snapshot.report(
+                year: referenceDate.year,
+                preferredCurrency: .cny
+            )
+            reportItemCount = report.items.count
+            heatmapCellCount = report.heatmap?.cells.count ?? 0
+        }
+
+        XCTAssertGreaterThan(reportItemCount, 0)
+        XCTAssertGreaterThanOrEqual(heatmapCellCount, 371)
+    }
+
+    private func makePaymentItems(
+        referenceDate: LocalDate,
+        count: Int
+    ) -> [PaymentActivityItem] {
+        (0..<count).map { index in
+            let date = LocalDate(dayNumber: referenceDate.dayNumber - index % 1_095)
+            let currency = CurrencyCode.allCases[index % CurrencyCode.allCases.count]
+            return PaymentActivityItem(
+                payment: SubscriptionPaymentDTO(
+                    id: UUID(),
+                    subscriptionID: UUID(),
+                    periodRecordID: nil,
+                    kind: SubscriptionPaymentKind.allCases[index % SubscriptionPaymentKind.allCases.count],
+                    paymentDate: date,
+                    money: Money(
+                        minorUnits: Int64(index % 9_999 + 1),
+                        currency: currency
+                    ),
+                    periodStart: nil,
+                    periodEnd: nil,
+                    note: "",
+                    attachmentReferences: [],
+                    revision: 1,
+                    createdAt: date.date(),
+                    updatedAt: date.date()
+                ),
+                subscription: SubscriptionDTO(
+                    id: UUID(),
+                    name: "Payment service \(index % 240)",
+                    symbolName: "calendar",
+                    iconResourceName: nil,
+                    iconURLString: nil,
+                    category: ServiceCategory.allCases[index % ServiceCategory.allCases.count],
+                    managementState: .active,
+                    billingKind: .recurring,
+                    periodStart: nil,
+                    expiry: nil,
+                    cycleMonths: 1,
+                    money: Money(minorUnits: 0, currency: currency),
+                    note: "",
+                    reminderEnabled: false,
+                    automaticallyRenews: false,
+                    revision: 1,
+                    createdAt: .distantPast,
+                    updatedAt: .distantPast
+                )
+            )
+        }
+    }
+
 
     private func makeListItems(
         referenceDate: LocalDate,

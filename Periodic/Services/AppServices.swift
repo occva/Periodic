@@ -166,12 +166,17 @@ final class AppServices {
             referenceDate: referenceDate,
             templates: builtinTemplates?.templates ?? []
         )
+        let history = DevelopmentSubscriptionDataset.makeHistory(
+            for: subscriptions,
+            referenceDate: referenceDate
+        )
         try await subscriptionStore.create(
             subscriptions,
-            additionalPeriods: DevelopmentSubscriptionDataset.makeHistoricalPeriods(
-                for: subscriptions
-            )
+            additionalPeriods: history.periods,
+            payments: history.payments,
+            recordsInitialPeriods: false
         )
+        notifySubscriptionDataChanged()
         #endif
     }
 

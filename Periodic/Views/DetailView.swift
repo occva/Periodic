@@ -12,6 +12,10 @@ struct DetailView: View {
             switch destination {
             case .overview:
                 OverviewView(session: session)
+            case .calendar:
+                CalendarView(session: session)
+            case .report:
+                ReportView(session: session)
             case .timeline:
                 TimelineView(session: session)
             case .dashboard:
@@ -30,16 +34,6 @@ struct DetailView: View {
             value: destination
         )
         .navigationTitle(destination.title)
-        .toolbar {
-            ToolbarSpacer(.fixed, placement: .primaryAction)
-            ToolbarItem(placement: .primaryAction) {
-                SettingsLink {
-                    Label("设置", systemImage: "gearshape")
-                }
-                .help("设置")
-                .accessibilityIdentifier("open-settings")
-            }
-        }
     }
 }
 

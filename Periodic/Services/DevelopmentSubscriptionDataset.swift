@@ -24,12 +24,13 @@ enum DevelopmentSubscriptionDataset {
             let isUndated = !isLifetime && index.isMultiple(of: 13)
             let isInactive = index.isMultiple(of: 17)
             let cycle = cycles[index % cycles.count]
-            let currency = currencies[index % currencies.count]
+            let currencyIndex = (index + index / max(cycles.count, 1)) % currencies.count
+            let currency = currencies[currencyIndex]
             let expiry = isLifetime || isUndated
                 ? nil
                 : LocalDate(dayNumber: referenceDate.dayNumber + offsets[index % offsets.count])
-            let periodStart = expiry.map {
-                LocalDate(dayNumber: $0.dayNumber - max(1, cycle.rawValue * 30) + 1)
+            let periodStart = expiry.flatMap {
+                shiftingMonths(-cycle.rawValue, from: $0)?.addingDays(1)
             } ?? (isLifetime ? LocalDate(dayNumber: referenceDate.dayNumber - index) : nil)
             let amount = Int64((index % 97) + 1) * minorUnitFactor(for: currency)
             let renewalSampleStart = LocalDate(dayNumber: referenceDate.dayNumber - 7)
@@ -62,37 +63,135 @@ enum DevelopmentSubscriptionDataset {
         }
     }
 
-    static func makeHistoricalPeriods(
-        for subscriptions: [SubscriptionCreateInput]
-    ) -> [SubscriptionPeriodCreateInput] {
+    static func makeHistory(
+        for subscriptions: [SubscriptionCreateInput],
+        referenceDate: LocalDate
+    ) -> DevelopmentSubscriptionHistory {
         var periods: [SubscriptionPeriodCreateInput] = []
+        var payments: [SubscriptionPaymentCreateInput] = []
+        periods.reserveCapacity(subscriptions.count * 4)
+        payments.reserveCapacity(subscriptions.count * 4)
 
         for (index, subscription) in subscriptions.enumerated() {
-            guard subscription.billingKind == .recurring,
-                  let currentStart = subscription.periodStart,
-                  subscription.expiry != nil else {
-                continue
-            }
-            let historyCount = index % 5
-            guard historyCount > 0 else { continue }
-            let duration = max(1, (subscription.cycleMonths ?? 1) * 30)
-
-            for occurrence in 1...historyCount {
-                let end = LocalDate(dayNumber: currentStart.dayNumber - 1 - (occurrence - 1) * duration)
-                let start = LocalDate(dayNumber: end.dayNumber - duration + 1)
-                periods.append(SubscriptionPeriodCreateInput(
+            switch subscription.billingKind {
+            case .lifetime:
+                let start = subscription.periodStart ?? referenceDate
+                let period = SubscriptionPeriodCreateInput(
+                    id: UUID(),
+                    subscriptionID: subscription.id,
+                    billingKind: .lifetime,
+                    cycleMonths: nil,
+                    start: start,
+                    end: .defaultLifetimeHistoryEnd,
+                    money: subscription.money,
+                    source: .initial
+                )
+                periods.append(period)
+                if start <= referenceDate {
+                    payments.append(makePayment(
+                        subscription: subscription,
+                        period: period,
+                        kind: .initial,
+                        sequence: 1,
+                        index: index
+                    ))
+                }
+            case .recurring:
+                guard let currentStart = subscription.periodStart,
+                      let currentEnd = subscription.expiry,
+                      let cycleMonths = subscription.cycleMonths,
+                      cycleMonths > 0 else {
+                    continue
+                }
+                let historyCount = 1 + index % 7
+                var subscriptionPeriods = [SubscriptionPeriodCreateInput(
                     id: UUID(),
                     subscriptionID: subscription.id,
                     billingKind: .recurring,
-                    cycleMonths: subscription.cycleMonths,
-                    start: start,
-                    end: end,
-                    money: subscription.money
-                ))
+                    cycleMonths: cycleMonths,
+                    start: currentStart,
+                    end: currentEnd,
+                    money: subscription.money,
+                    source: historyCount == 1 ? .initial : .renewal
+                )]
+                subscriptionPeriods.reserveCapacity(historyCount)
+                while subscriptionPeriods.count < historyCount,
+                      let nextPeriod = subscriptionPeriods.first {
+                    let end = nextPeriod.start.addingDays(-1)
+                    guard let end,
+                          let anchor = end.addingDays(1),
+                          let start = shiftingMonths(-cycleMonths, from: anchor) else {
+                        break
+                    }
+                    subscriptionPeriods.insert(SubscriptionPeriodCreateInput(
+                        id: UUID(),
+                        subscriptionID: subscription.id,
+                        billingKind: .recurring,
+                        cycleMonths: cycleMonths,
+                        start: start,
+                        end: end,
+                        money: subscription.money,
+                        source: subscriptionPeriods.count + 1 == historyCount ? .initial : .renewal
+                    ), at: 0)
+                }
+                periods.append(contentsOf: subscriptionPeriods)
+                for (sequence, period) in subscriptionPeriods.enumerated()
+                    where period.start <= referenceDate {
+                    let kind: SubscriptionPaymentKind
+                    if sequence == 0 {
+                        kind = .initial
+                    } else if (index + sequence).isMultiple(of: 5) {
+                        kind = .manual
+                    } else {
+                        kind = .renewal
+                    }
+                    payments.append(makePayment(
+                        subscription: subscription,
+                        period: period,
+                        kind: kind,
+                        sequence: sequence + 1,
+                        index: index
+                    ))
+                }
             }
         }
+        return DevelopmentSubscriptionHistory(periods: periods, payments: payments)
+    }
 
-        return periods
+    private static func makePayment(
+        subscription: SubscriptionCreateInput,
+        period: SubscriptionPeriodCreateInput,
+        kind: SubscriptionPaymentKind,
+        sequence: Int,
+        index: Int
+    ) -> SubscriptionPaymentCreateInput {
+        let amountFactor = Int64(80 + (index + sequence * 7) % 41)
+        let amount = subscription.money.minorUnits * amountFactor / 100
+        return SubscriptionPaymentCreateInput(
+            id: UUID(),
+            subscriptionID: subscription.id,
+            periodRecordID: period.id,
+            kind: kind,
+            paymentDate: period.start,
+            money: Money(minorUnits: amount, currency: subscription.money.currency),
+            periodStart: period.start,
+            periodEnd: period.end,
+            note: "规模测试付款 #\(sequence)",
+            attachmentReferences: []
+        )
+    }
+
+    private static func shiftingMonths(_ months: Int, from date: LocalDate) -> LocalDate? {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .current
+        guard let shifted = calendar.date(
+            byAdding: .month,
+            value: months,
+            to: date.date(calendar: calendar)
+        ) else {
+            return nil
+        }
+        return LocalDate(shifted, calendar: calendar)
     }
 
     private static func minorUnitFactor(for currency: CurrencyCode) -> Int64 {

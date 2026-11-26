@@ -1,0 +1,137 @@
+import Foundation
+
+struct DetailMoneyTotal: Identifiable, Equatable, Sendable {
+    var id: CurrencyCode { currency }
+
+    let currency: CurrencyCode
+    let amount: Decimal
+    let paymentCount: Int
+}
+
+struct DetailMonthlyPaymentPoint: Identifiable, Equatable, Sendable {
+    var id: CalendarMonth { month }
+
+    let month: CalendarMonth
+    let amount: Decimal
+    let paymentCount: Int
+}
+
+
+struct SubscriptionDetailAnalytics: Sendable {
+    let subscription: SubscriptionDTO
+    let periods: [SubscriptionPeriodDTO]
+    let payments: [SubscriptionPaymentDTO]
+    let referenceDate: LocalDate
+
+    var firstManagedDate: LocalDate {
+        var earliest = LocalDate(subscription.createdAt)
+        if let periodStart = subscription.periodStart, periodStart < earliest {
+            earliest = periodStart
+        }
+        for period in periods where period.start < earliest {
+            earliest = period.start
+        }
+        for payment in payments where payment.paymentDate < earliest {
+            earliest = payment.paymentDate
+        }
+        return earliest
+    }
+
+    var managedDayCount: Int {
+        max(1, referenceDate.dayNumber - firstManagedDate.dayNumber + 1)
+    }
+
+    var managedDurationText: String {
+        let months = max(0, Calendar.current.dateComponents(
+            [.month],
+            from: firstManagedDate.date(),
+            to: referenceDate.date()
+        ).month ?? 0)
+        if months >= 12 {
+            let years = months / 12
+            let remainder = months % 12
+            return remainder == 0 ? "\(years) 年" : "\(years) 年 \(remainder) 个月"
+        }
+        return months == 0 ? "不足 1 个月" : "\(months) 个月"
+    }
+
+    var nextDate: LocalDate? {
+        guard subscription.billingKind == .recurring else { return nil }
+        return subscription.expiry
+    }
+
+    var totalSpent: [DetailMoneyTotal] {
+        Dictionary(grouping: payments, by: { $0.money.currency }).map { currency, values in
+            DetailMoneyTotal(
+                currency: currency,
+                amount: values.reduce(Decimal.zero) { $0 + $1.money.decimalValue },
+                paymentCount: values.count
+            )
+        }.sorted { $0.currency.rawValue < $1.currency.rawValue }
+    }
+
+    var actualMonthly: [DetailMoneyTotal] {
+        totalSpent.map { total in
+            DetailMoneyTotal(
+                currency: total.currency,
+                amount: total.amount * Decimal(30) / Decimal(managedDayCount),
+                paymentCount: total.paymentCount
+            )
+        }
+    }
+
+    var currentPeriodProgress: Double? {
+        guard let start = subscription.periodStart,
+              let end = subscription.expiry,
+              end >= start else {
+            return nil
+        }
+        let totalDays = max(1, end.dayNumber - start.dayNumber + 1)
+        let usedDays = min(max(referenceDate.dayNumber - start.dayNumber + 1, 0), totalDays)
+        return Double(usedDays) / Double(totalDays)
+    }
+
+    var paymentCurrencies: [CurrencyCode] {
+        var values = Set(payments.map(\.money.currency))
+        values.insert(subscription.money.currency)
+        return values.sorted { $0.rawValue < $1.rawValue }
+    }
+
+    func monthlyPaymentPoints(currency: CurrencyCode) -> [DetailMonthlyPaymentPoint] {
+        let firstSubscriptionMonth = CalendarMonth(containing: firstManagedDate)
+        let currentYearStart = CalendarMonth(year: referenceDate.year, month: 1)
+        let finalMonth = CalendarMonth(year: referenceDate.year, month: 12)
+        let firstSubscriptionIndex = firstSubscriptionMonth.year * 12
+            + firstSubscriptionMonth.month - 1
+        let currentYearStartIndex = currentYearStart.year * 12
+            + currentYearStart.month - 1
+        let firstMonth = firstSubscriptionIndex < currentYearStartIndex
+            ? firstSubscriptionMonth
+            : currentYearStart
+        let firstIndex = min(firstSubscriptionIndex, currentYearStartIndex)
+        let finalIndex = finalMonth.year * 12 + finalMonth.month - 1
+        let months = (0...(finalIndex - firstIndex)).compactMap(firstMonth.addingMonths)
+        var buckets: [CalendarMonth: (amount: Decimal, paymentCount: Int)] = [:]
+        buckets.reserveCapacity(months.count)
+        for month in months {
+            buckets[month] = (.zero, 0)
+        }
+        for payment in payments where payment.money.currency == currency {
+            let month = CalendarMonth(containing: payment.paymentDate)
+            guard let bucket = buckets[month] else { continue }
+            buckets[month] = (
+                bucket.amount + payment.money.decimalValue,
+                bucket.paymentCount + 1
+            )
+        }
+        return months.compactMap { month in
+            guard let bucket = buckets[month] else { return nil }
+            return DetailMonthlyPaymentPoint(
+                month: month,
+                amount: bucket.amount,
+                paymentCount: bucket.paymentCount
+            )
+        }
+    }
+
+}
