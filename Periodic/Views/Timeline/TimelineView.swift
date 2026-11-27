@@ -2,6 +2,7 @@ import SwiftUI
 
 struct TimelineView: View {
     @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
+    @Environment(AppServices.self) private var services
     @Bindable var session: WindowSession
     @AppStorage(PreferenceKey.timelineSortField) private var timelineSortFieldRaw =
         TimelinePreferences.defaultSortField.rawValue
@@ -10,22 +11,31 @@ struct TimelineView: View {
     @AppStorage(PreferenceKey.timelineUpcomingExpanded) private var isUpcomingExpanded =
         TimelinePreferences.defaultUpcomingExpanded
 
+    @State private var paymentFeature = PaymentActivityFeature()
+    @State private var presentation = TimelinePresentation.expiration
+    @State private var paymentCenterRequest = 0
     @State private var centerDate = Date()
     @State private var pendingHorizontalDayOffset = 0.0
     @State private var specialCollection: TimelineSpecialCollection?
 
     var body: some View {
         VStack(spacing: 0) {
-            TimelineGridView(
-                items: sortedDatedItems,
-                centerDate: centerDate,
-                range: session.timelineRange,
-                referenceDate: session.referenceDate,
-                onEdit: session.presentEditor(for:),
-                onDetails: session.presentDetails(for:),
-                onCenter: { centerTimeline(on: $0.date()) },
-                onHorizontalScroll: panTimeline
-            )
+            Group {
+                if presentation == .expiration {
+                    TimelineGridView(
+                        items: sortedDatedItems,
+                        centerDate: centerDate,
+                        range: session.timelineRange,
+                        referenceDate: session.referenceDate,
+                        onEdit: session.presentEditor(for:),
+                        onDetails: session.presentDetails(for:),
+                        onCenter: { centerTimeline(on: $0.date()) },
+                        onHorizontalScroll: panTimeline
+                    )
+                } else {
+                    paymentTimelineContent
+                }
+            }
             upcomingSection
         }
         .toolbar { toolbarContent }
@@ -41,6 +51,56 @@ struct TimelineView: View {
         .onChange(of: session.timelineRange) { _, _ in
             pendingHorizontalDayOffset = 0
         }
+        .task(id: paymentTimelineLoadID) {
+            guard presentation == .paymentActivity else { return }
+            await paymentFeature.load(using: services)
+        }
+    }
+
+    @ViewBuilder
+    private var paymentTimelineContent: some View {
+        if paymentFeature.isLoading, !paymentFeature.hasLoaded {
+            ProgressView(AppLocalization.string("正在读取付款时间轴…"))
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if let error = paymentFeature.error, !paymentFeature.hasLoaded {
+            ContentUnavailableView {
+                Label(error.title, systemImage: "exclamationmark.triangle")
+            } description: {
+                Text(error.message)
+            } actions: {
+                Button("重试") { reloadPaymentTimeline() }
+            }
+        } else {
+            VStack(spacing: 0) {
+                if let error = paymentFeature.error {
+                    HStack(spacing: 10) {
+                        Label(error.message, systemImage: "exclamationmark.triangle")
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Button("重试") { reloadPaymentTimeline() }
+                    }
+                    .font(.callout)
+                    .padding(.horizontal, 18)
+                    .padding(.vertical, 10)
+                    Divider()
+                }
+                PaymentEventTimelineView(
+                    snapshot: paymentFeature.snapshot,
+                    subscriptionIDs: session.timelineItemIDs,
+                    referenceDate: session.referenceDate,
+                    centerRequest: paymentCenterRequest,
+                    onDetails: session.presentDetails(for:)
+                )
+            }
+        }
+    }
+
+    private var paymentTimelineLoadID: String {
+        "\(presentation.rawValue)-\(services.subscriptionDataVersion)"
+    }
+
+    private func reloadPaymentTimeline() {
+        Task { await paymentFeature.load(using: services) }
     }
 
     private var upcomingSection: some View {
@@ -181,24 +241,32 @@ struct TimelineView: View {
 
     @ToolbarContentBuilder
     private var toolbarContent: some ToolbarContent {
-        ToolbarItemGroup(placement: .navigation) {
-            Button("前一范围", systemImage: "chevron.left") { shiftRange(by: -1) }
-                .labelStyle(.iconOnly)
-            Button("今天") { centerTimeline(on: Date()) }
-            Button("后一范围", systemImage: "chevron.right") { shiftRange(by: 1) }
-                .labelStyle(.iconOnly)
-        }
+        if presentation == .expiration {
+            ToolbarItemGroup(placement: .navigation) {
+                Button("前一范围", systemImage: "chevron.left") { shiftRange(by: -1) }
+                    .labelStyle(.iconOnly)
+                Button("今天") { centerTimeline(on: Date()) }
+                Button("后一范围", systemImage: "chevron.right") { shiftRange(by: 1) }
+                    .labelStyle(.iconOnly)
+            }
 
-        ToolbarSpacer(.fixed, placement: .navigation)
+            ToolbarSpacer(.fixed, placement: .navigation)
 
-        ToolbarItem(placement: .navigation) {
-            Picker("时间范围", selection: $session.timelineRange) {
-                ForEach(TimelineRange.allCases) { range in
-                    Text(range.title).tag(range)
+            ToolbarItem(placement: .navigation) {
+                Picker("时间范围", selection: $session.timelineRange) {
+                    ForEach(TimelineRange.allCases) { range in
+                        Text(range.title).tag(range)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .frame(width: 320)
+            }
+        } else {
+            ToolbarItem(placement: .navigation) {
+                Button(AppLocalization.string("回到今天"), systemImage: "scope") {
+                    paymentCenterRequest &+= 1
                 }
             }
-            .pickerStyle(.segmented)
-            .frame(width: 320)
         }
 
         ToolbarItem(placement: .secondaryAction) {
@@ -224,7 +292,17 @@ struct TimelineView: View {
         }
 
         ToolbarItemGroup(placement: .primaryAction) {
-            sortMenu
+            Picker("时间轴样式", selection: $presentation) {
+                ForEach(TimelinePresentation.allCases) { option in
+                    Text(option.title).tag(option)
+                }
+            }
+            .pickerStyle(.segmented)
+            .fixedSize()
+
+            if presentation == .expiration {
+                sortMenu
+            }
 
             Menu {
                 Picker("服务类型", selection: $session.timelineCategory) {

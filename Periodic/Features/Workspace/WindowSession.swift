@@ -95,6 +95,10 @@ final class WindowSession {
         timelineItems.filter(isUpcoming)
     }
 
+    var timelineItemIDs: Set<UUID> {
+        Set(timelineItems.map(\.id))
+    }
+
     var hasTimelineFilters: Bool {
         timelineCategory != nil || timelineManagementState != nil || timelineBillingKind != nil
     }

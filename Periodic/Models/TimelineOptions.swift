@@ -1,5 +1,19 @@
 import Foundation
 
+enum TimelinePresentation: String, CaseIterable, Identifiable {
+    case expiration
+    case paymentActivity
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .expiration: AppLocalization.string("到期时间轴")
+        case .paymentActivity: AppLocalization.string("付款时间轴")
+        }
+    }
+}
+
 enum TimelineRange: Int, CaseIterable, Identifiable {
     case oneMonth = 1
     case threeMonths = 3
