@@ -15,19 +15,19 @@ struct TemplateLibrarySidebar: View {
         List(selection: $selection) {
             Section("模板库") {
                 sidebarRow(
-                    title: "全部模板",
+                    title: AppLocalization.string("全部模板"),
                     symbol: "square.grid.2x2",
                     count: allTemplates.count,
                     selection: .all
                 )
                 sidebarRow(
-                    title: "内置模板",
+                    title: AppLocalization.string("内置模板"),
                     symbol: "shippingbox.fill",
                     count: builtinTemplates.count,
                     selection: .builtin
                 )
                 sidebarRow(
-                    title: "我的模板",
+                    title: AppLocalization.string("我的模板"),
                     symbol: "person.crop.square",
                     count: userTemplates.count,
                     selection: .user

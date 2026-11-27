@@ -14,15 +14,15 @@ struct MCPSettingsView: View {
 
     var body: some View {
         Form {
-            Section("本机 MCP 服务") {
+            Section(AppLocalization.string("本机 MCP 服务")) {
                 Toggle(
-                    "启用 MCP 服务",
+                    AppLocalization.string("启用 MCP 服务"),
                     isOn: Binding(
                         get: { services.mcpServer.isEnabled },
                         set: { setServerEnabled($0) }
                     )
                 )
-                LabeledContent("状态") {
+                LabeledContent(AppLocalization.string("状态")) {
                     Label(
                         serverStatusTitle,
                         systemImage: serverStatusSystemImage
@@ -44,17 +44,17 @@ struct MCPSettingsView: View {
                                 .foregroundStyle(.secondary)
                         }
                         Spacer()
-                        Button("重试") {
+                        Button(AppLocalization.string("重试")) {
                             Task { @MainActor in
                                 await services.mcpServer.start()
                             }
                         }
                     }
                 }
-                LabeledContent("地址") {
+                LabeledContent(AppLocalization.string("地址")) {
                     Button {
                         copy(services.mcpServer.endpoint)
-                        message = "MCP 地址已复制。"
+                        message = AppLocalization.string("MCP 地址已复制。")
                     } label: {
                         HStack(spacing: 6) {
                             Text(services.mcpServer.endpoint)
@@ -72,12 +72,12 @@ struct MCPSettingsView: View {
                     }
                     .buttonStyle(.plain)
                     .onHover { isEndpointHovered = $0 }
-                    .help("点击复制地址")
-                    .accessibilityLabel("复制 MCP 地址")
+                    .help(AppLocalization.string("点击复制地址"))
+                    .accessibilityLabel(AppLocalization.string("复制 MCP 地址"))
                 }
-                LabeledContent("端口") {
+                LabeledContent(AppLocalization.string("端口")) {
                     TextField(
-                        "端口",
+                        AppLocalization.string("端口"),
                         value: $port,
                         format: IntegerFormatStyle<Int>.number.grouping(.never)
                     )
@@ -87,15 +87,15 @@ struct MCPSettingsView: View {
                     .onSubmit {
                         Task { @MainActor in await services.mcpServer.setPort(port) }
                     }
-                    .accessibilityLabel("端口")
+                    .accessibilityLabel(AppLocalization.string("端口"))
                 }
                 GeometryReader { geometry in
                     HStack {
-                        Text("全局访问模式")
+                        Text(AppLocalization.string("全局访问模式"))
                         Spacer()
-                        Picker("全局访问模式", selection: $globalMode) {
-                            Text("只读").tag(MCPAccessMode.readOnly)
-                            Text("完整").tag(MCPAccessMode.full)
+                        Picker(AppLocalization.string("全局访问模式"), selection: $globalMode) {
+                            Text(AppLocalization.string("只读")).tag(MCPAccessMode.readOnly)
+                            Text(AppLocalization.string("完整")).tag(MCPAccessMode.full)
                         }
                         .labelsHidden()
                         .pickerStyle(.segmented)
@@ -107,16 +107,16 @@ struct MCPSettingsView: View {
                     .frame(width: geometry.size.width, height: geometry.size.height)
                 }
                 .frame(height: 28)
-                Text("在 MCP 客户端中添加此地址即可。首次连接会自动打开授权流程；批准后连接会持续有效，直到你在下方手动撤销。")
+                Text(AppLocalization.string("在 MCP 客户端中添加此地址即可。首次连接会自动打开授权流程；批准后连接会持续有效，直到你在下方手动撤销。"))
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                Text("服务仅监听 127.0.0.1。切换为只读会立即降级所有完整访问应用；写工具只创建待确认提案。")
+                Text(AppLocalization.string("服务仅监听 127.0.0.1。切换为只读会立即降级所有完整访问应用；写工具只创建待确认提案。"))
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
 
             if !services.mcpServer.pendingAuthorizationRequests.isEmpty {
-                Section("待连接请求") {
+                Section(AppLocalization.string("待连接请求")) {
                     ForEach(services.mcpServer.pendingAuthorizationRequests) { request in
                         Button {
                             authorizationRequest = request
@@ -124,7 +124,7 @@ struct MCPSettingsView: View {
                             HStack {
                                 VStack(alignment: .leading, spacing: 3) {
                                     Text(request.clientName)
-                                    Text("\(request.requestedPermissions.count) 项权限")
+                                    Text(AppLocalization.format("%d 项权限", request.requestedPermissions.count))
                                         .font(.caption)
                                         .foregroundStyle(.secondary)
                                 }
@@ -138,7 +138,7 @@ struct MCPSettingsView: View {
             }
 
             if !services.mcpServer.authorizedClients.isEmpty {
-                Section("已授权应用") {
+                Section(AppLocalization.string("已授权应用")) {
                     ForEach(services.mcpServer.authorizedClients) { client in
                         HStack {
                             VStack(alignment: .leading, spacing: 3) {
@@ -148,18 +148,18 @@ struct MCPSettingsView: View {
                                     .foregroundStyle(.secondary)
                             }
                             Spacer()
-                            Button("撤销", role: .destructive) {
+                            Button(AppLocalization.string("撤销"), role: .destructive) {
                                 revoke(client)
                             }
                         }
                     }
-                    Text("撤销后，该应用保存的访问凭据会立即失效；下次连接需要重新确认。")
+                    Text(AppLocalization.string("撤销后，该应用保存的访问凭据会立即失效；下次连接需要重新确认。"))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
             }
             if !services.mcpServer.pendingOperations.isEmpty {
-                Section("待确认操作") {
+                Section(AppLocalization.string("待确认操作")) {
                     ForEach(services.mcpServer.pendingOperations) { operation in
                         Button {
                             operationForApproval = operation
@@ -193,7 +193,7 @@ struct MCPSettingsView: View {
             get: { message != nil },
             set: { if !$0 { message = nil } }
         )) {
-            Button("好") { message = nil }
+            Button(AppLocalization.string("好")) { message = nil }
         } message: {
             Text(message ?? "")
         }
@@ -207,8 +207,8 @@ struct MCPSettingsView: View {
     }
 
     private var serverStatusTitle: String {
-        if services.mcpServer.isRunning { return "运行中" }
-        return hasServerStartError ? "启动失败" : "已停止"
+        if services.mcpServer.isRunning { return AppLocalization.string("运行中") }
+        return AppLocalization.string(hasServerStartError ? "启动失败" : "已停止")
     }
 
     private var serverStatusSystemImage: String {
@@ -231,7 +231,7 @@ struct MCPSettingsView: View {
             if let serverError = services.mcpServer.error {
                 error = serverError
             } else {
-                message = "MCP 服务已启用。请在客户端中添加显示的 MCP 地址。"
+                message = AppLocalization.string("MCP 服务已启用。请在客户端中添加显示的 MCP 地址。")
             }
         }
     }
@@ -247,9 +247,9 @@ struct MCPSettingsView: View {
         Task { @MainActor in
             do {
                 try await services.mcpServer.revokeClient(id: client.id)
-                message = "已撤销 \(client.name) 的 MCP 访问权限。"
+                message = AppLocalization.format("已撤销 %@ 的 MCP 访问权限。", client.name)
             } catch {
-                self.error = PresentedError(error, title: "无法撤销 MCP 访问权限")
+                self.error = PresentedError(error, title: AppLocalization.string("无法撤销 MCP 访问权限"))
             }
         }
     }
@@ -257,14 +257,22 @@ struct MCPSettingsView: View {
     private func clientSummary(_ client: MCPClientRecord) -> String {
         let mode: String
         if client.mode == .full, globalMode == .readOnly {
-            mode = "完整授权（当前全局只读）"
+            mode = AppLocalization.string("完整授权（当前全局只读）")
         } else {
-            mode = client.mode == .full ? "完整访问" : "只读访问"
+            mode = AppLocalization.string(client.mode == .full ? "完整访问" : "只读访问")
         }
         let lastAccess = client.lastAccessedAt.map {
-            $0.formatted(date: .abbreviated, time: .shortened)
-        } ?? "尚未使用"
-        return "\(mode) · \(client.permissions.count) 项权限 · \(lastAccess)"
+            $0.formatted(
+                .dateTime.year().month().day().hour().minute()
+                    .locale(AppLocalization.activeLocale)
+            )
+        } ?? AppLocalization.string("尚未使用")
+        return AppLocalization.format(
+            "%@ · %d 项权限 · %@",
+            mode,
+            client.permissions.count,
+            lastAccess
+        )
     }
 
     private func copy(_ value: String) {

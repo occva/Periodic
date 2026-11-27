@@ -7,7 +7,7 @@ struct SubscriptionCurrentPeriodProgressView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .firstTextBaseline) {
-                Text("当前周期")
+                Text(AppLocalization.string("当前周期"))
                     .font(.headline)
                 Spacer()
                 if let progress = analytics.currentPeriodProgress {
@@ -21,7 +21,11 @@ struct SubscriptionCurrentPeriodProgressView: View {
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .accessibilityElement(children: .combine)
-                    .accessibilityLabel("\(urgency.title)，剩余 \(Int(urgency.remaining * 100))%")
+                    .accessibilityLabel(AppLocalization.format(
+                        "%@，剩余 %d%%",
+                        urgency.title,
+                        Int(urgency.remaining * 100)
+                    ))
                 }
             }
             if let start = analytics.subscription.periodStart,
@@ -39,7 +43,7 @@ struct SubscriptionCurrentPeriodProgressView: View {
                 .foregroundStyle(.secondary)
                 .monospacedDigit()
             } else {
-                Text("当前订阅没有完整的开始和到期日期。")
+                Text(AppLocalization.string("当前订阅没有完整的开始和到期日期。"))
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, minHeight: 52, alignment: .center)
@@ -59,12 +63,13 @@ private struct PeriodUrgency {
     }
 
     var title: String {
-        switch remaining {
+        let key = switch remaining {
         case 0: "到期"
         case ...0.10: "临近到期"
         case ...0.30: "紧张"
         default: "充足"
         }
+        return AppLocalization.string(key)
     }
 
     var color: Color {
@@ -87,7 +92,7 @@ struct SubscriptionPaymentTrendView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack(alignment: .firstTextBaseline, spacing: 10) {
-                Text("月度支出走势")
+                Text(AppLocalization.string("月度支出走势"))
                     .font(.headline)
                 if let currency = resolvedCurrency {
                     Text(currency.rawValue)
@@ -144,10 +149,10 @@ struct SubscriptionPaymentTrendView: View {
                 }
                 .frame(height: 260)
             } else {
-                ContentUnavailableView("暂无付款币种", systemImage: "chart.bar")
+                ContentUnavailableView(AppLocalization.string("暂无付款币种"), systemImage: "chart.bar")
                     .frame(maxWidth: .infinity, minHeight: 220)
             }
-            Text("从首次订阅月显示到今年 12 月；默认定位本年，空月按 0 显示。")
+            Text(AppLocalization.string("从首次订阅月显示到今年 12 月；默认定位本年，空月按 0 显示。"))
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
@@ -257,7 +262,11 @@ private struct MonthlyPaymentTrendChart: View {
         VStack(alignment: .leading, spacing: 4) {
             Text(point.month.title)
                 .font(.caption.weight(.semibold))
-            Text("\(Money.display(point.amount, currency: currency, style: currencyDisplayStyle)) · \(point.paymentCount) 笔")
+            Text(AppLocalization.format(
+                "%@ · %d 笔",
+                Money.display(point.amount, currency: currency, style: currencyDisplayStyle),
+                point.paymentCount
+            ))
                 .font(.caption2)
         }
         .padding(8)
@@ -273,6 +282,11 @@ private extension DetailMonthlyPaymentPoint {
         currency: CurrencyCode,
         style: CurrencyDisplayStyle
     ) -> String {
-        "\(month.title)，\(Money.display(amount, currency: currency, style: style))，\(paymentCount) 笔"
+        AppLocalization.format(
+            "%@，%@，%d 笔",
+            month.title,
+            Money.display(amount, currency: currency, style: style),
+            paymentCount
+        )
     }
 }

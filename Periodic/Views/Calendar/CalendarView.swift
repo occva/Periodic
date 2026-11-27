@@ -51,7 +51,10 @@ struct CalendarView: View {
                         }
                         if feature.snapshot.invalidRecordCount > 0 {
                             Label(
-                                "有 \(feature.snapshot.invalidRecordCount) 条付款记录无法读取，未计入日历。",
+                                AppLocalization.format(
+                                    "有 %d 条付款记录无法读取，未计入日历。",
+                                    feature.snapshot.invalidRecordCount
+                                ),
                                 systemImage: "exclamationmark.triangle"
                             )
                             .font(.callout)
@@ -133,7 +136,7 @@ struct CalendarView: View {
         .padding(10)
         .glassEffect(.regular, in: .rect(cornerRadius: 18))
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("\(visibleMonth.title)付款日历")
+        .accessibilityLabel(AppLocalization.format("%@付款日历", visibleMonth.title))
     }
 
     private func dayCell(_ date: LocalDate) -> some View {
@@ -159,7 +162,7 @@ struct CalendarView: View {
                         .lineLimit(1)
                     paymentIcons(payments)
                 } else if !forecasts.isEmpty {
-                    Text("自动续费 \(forecasts.count) 项")
+                    Text(AppLocalization.format("自动续费 %d 项", forecasts.count))
                         .font(.caption2.weight(.medium))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
@@ -224,11 +227,15 @@ struct CalendarView: View {
 
     private var selectedDayCard: some View {
         CalendarSectionCard(
-            title: selectedDate.map(dateHeading) ?? "选择一天",
+            title: selectedDate.map(dateHeading) ?? AppLocalization.string("选择一天"),
             symbol: "calendar.badge.clock"
         ) {
             if selectedDayPayments.isEmpty, selectedDayForecasts.isEmpty {
-                Text(selectedDate == nil ? "选择日期查看付款对应的订阅。" : "当天没有付款或预计自动续费。")
+                Text(AppLocalization.string(
+                    selectedDate == nil
+                        ? "选择日期查看付款对应的订阅。"
+                        : "当天没有付款或预计自动续费。"
+                ))
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, minHeight: 74, alignment: .center)
             } else {
@@ -314,7 +321,7 @@ struct CalendarView: View {
         ToolbarItemGroup(placement: .primaryAction) {
             Picker("日历模式", selection: $mode) {
                 ForEach(CalendarDisplayMode.allCases) { mode in
-                    Text(mode.title).tag(mode)
+                    Text(AppLocalization.string(mode.titleKey)).tag(mode)
                 }
             }
             .pickerStyle(.segmented)
@@ -322,10 +329,10 @@ struct CalendarView: View {
             .onChange(of: mode) { _, newValue in changeMode(newValue) }
 
             Button { shift(-1) } label: { Label("上一页", systemImage: "chevron.left") }
-                .help(mode == .month ? "上个月" : "上一年")
+                .help(AppLocalization.string(mode == .month ? "上个月" : "上一年"))
             Button("今天") { goToToday() }
             Button { shift(1) } label: { Label("下一页", systemImage: "chevron.right") }
-                .help(mode == .month ? "下个月" : "下一年")
+                .help(AppLocalization.string(mode == .month ? "下个月" : "下一年"))
             Button { reload() } label: { Label("刷新", systemImage: "arrow.clockwise") }
                 .help("刷新付款日历")
         }
@@ -360,26 +367,34 @@ struct CalendarView: View {
     }
 
     private var headerSummary: String {
-        let totals = feature.snapshot.totals(for: mode == .month ? monthPayments : feature.snapshot.items(in: visibleMonth.year))
+        let totals = feature.snapshot.totals(
+            for: mode == .month ? monthPayments : feature.snapshot.items(in: visibleMonth.year)
+        )
         let count = totals.reduce(0) { $0 + $1.paymentCount }
-        guard count > 0 else { return "没有已记录付款" }
-        return "\(count) 笔 · \(totals.map(totalText).joined(separator: " · "))"
+        guard count > 0 else { return AppLocalization.string("没有已记录付款") }
+        return AppLocalization.format(
+            "%d 笔 · %@",
+            count,
+            totals.map(totalText).joined(separator: " · ")
+        )
     }
 
     private var weekdaySymbols: [String] {
         var calendar = Calendar(identifier: .gregorian)
-        calendar.locale = .current
+        calendar.locale = AppLocalization.activeLocale
         let symbols = calendar.shortStandaloneWeekdaySymbols
         return Array(symbols[1...]) + [symbols[0]]
     }
 
     private func dayAmountText(_ payments: [PaymentActivityItem]) -> String {
         let totals = feature.snapshot.totals(for: payments)
-        return totals.count == 1 ? totalText(totals[0]) : "\(payments.count) 笔"
+        return totals.count == 1
+            ? totalText(totals[0])
+            : AppLocalization.format("%d 笔", payments.count)
     }
 
     private func forecastAmountText(_ forecasts: [RenewalForecastItem]) -> String {
-        "自动续费 \(forecasts.count) 项"
+        AppLocalization.format("自动续费 %d 项", forecasts.count)
     }
 
     private func totalText(_ total: PaymentCurrencyTotal) -> String {
@@ -439,7 +454,7 @@ struct CalendarView: View {
                         .lineLimit(2)
                 }
                 if payment.attachmentCount > 0 {
-                    Label("\(payment.attachmentCount) 张消费截图", systemImage: "photo.on.rectangle")
+                    Label(AppLocalization.format("%d 张消费截图", payment.attachmentCount), systemImage: "photo.on.rectangle")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -455,9 +470,9 @@ struct CalendarView: View {
 
     private func coverageText(_ payment: PaymentActivityItem) -> String? {
         switch (payment.periodStart, payment.periodEnd) {
-        case let (start?, end?): "覆盖 \(start.displayText) 至 \(end.displayText)"
-        case let (start?, nil): "覆盖开始 \(start.displayText)"
-        case let (nil, end?): "覆盖至 \(end.displayText)"
+        case let (start?, end?): AppLocalization.format("覆盖 %@ 至 %@", start.displayText, end.displayText)
+        case let (start?, nil): AppLocalization.format("覆盖开始 %@", start.displayText)
+        case let (nil, end?): AppLocalization.format("覆盖至 %@", end.displayText)
         case (nil, nil): nil
         }
     }
@@ -493,7 +508,11 @@ struct CalendarView: View {
             .contentShape(.rect(cornerRadius: 12))
         }
         .buttonStyle(.plain)
-        .help("\(forecast.subscriptionName) · 服务商自动续费 · 当前报价 \(forecast.money.displayText(style: currencyDisplayStyle))")
+        .help(AppLocalization.format(
+            "%@ · 服务商自动续费 · 当前报价 %@",
+            forecast.subscriptionName,
+            forecast.money.displayText(style: currencyDisplayStyle)
+        ))
     }
 
     private func paymentRow(_ payment: PaymentActivityItem) -> some View {
@@ -527,7 +546,10 @@ struct CalendarView: View {
     }
 
     private func dateHeading(_ date: LocalDate) -> String {
-        date.date().formatted(.dateTime.year().month(.wide).day().weekday(.wide))
+        date.date().formatted(
+            .dateTime.year().month(.wide).day().weekday(.wide)
+                .locale(AppLocalization.activeLocale)
+        )
     }
 
     private func dayAccessibilityLabel(
@@ -538,12 +560,14 @@ struct CalendarView: View {
         let dateText = dateHeading(date)
         var values: [String] = []
         if !payments.isEmpty {
-            values.append("\(payments.count) 笔付款，\(dayAmountText(payments))")
+            values.append(AppLocalization.format("%d 笔付款，%@", payments.count, dayAmountText(payments)))
         }
         if !forecasts.isEmpty {
-            values.append("\(forecasts.count) 项预计自动续费，\(forecastAmountText(forecasts))")
+            values.append(AppLocalization.format("%d 项预计自动续费，%@", forecasts.count, forecastAmountText(forecasts)))
         }
-        return values.isEmpty ? "\(dateText)，没有付款或预计自动续费" : "\(dateText)，\(values.joined(separator: "；"))"
+        return values.isEmpty
+            ? AppLocalization.format("%@，没有付款或预计自动续费", dateText)
+            : AppLocalization.format("%@，%@", dateText, values.joined(separator: AppLocalization.string("；")))
     }
     private func openMonth(_ month: CalendarMonth) {
         withAnimation(accessibilityReduceMotion ? nil : .easeInOut(duration: 0.18)) {
@@ -601,7 +625,7 @@ private enum CalendarDisplayMode: String, CaseIterable, Identifiable {
     case year
 
     var id: String { rawValue }
-    var title: String { self == .month ? "月" : "年" }
+    var titleKey: String { self == .month ? "月" : "年" }
 }
 
 private struct CalendarSectionCard<Content: View>: View {
@@ -617,7 +641,7 @@ private struct CalendarSectionCard<Content: View>: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Label(title, systemImage: symbol)
+            Label(AppLocalization.string(title), systemImage: symbol)
                 .font(.headline)
             content
         }
@@ -653,15 +677,19 @@ private struct YearMonthCard: View {
                     .contentShape(.rect(cornerRadius: 16))
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(month.firstDay.date().formatted(.dateTime.year().month(.wide)))
+            .accessibilityLabel(month.firstDay.date().formatted(
+                .dateTime.year().month(.wide).locale(AppLocalization.activeLocale)
+            ))
             .accessibilityHint("打开该月")
 
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
-                    Text(month.firstDay.date().formatted(.dateTime.month(.wide)))
+                    Text(month.firstDay.date().formatted(
+                        .dateTime.month(.wide).locale(AppLocalization.activeLocale)
+                    ))
                         .font(.headline)
                     Spacer()
-                    Text("\(monthPayments.count) 笔")
+                    Text(AppLocalization.format("%d 笔", monthPayments.count))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -767,11 +795,14 @@ private struct YearMonthCard: View {
         payments: [PaymentActivityItem],
         forecastCount: Int
     ) -> String {
-        var lines = [date.date().formatted(.dateTime.year().month(.wide).day().weekday(.wide))]
+        var lines = [date.date().formatted(
+            .dateTime.year().month(.wide).day().weekday(.wide)
+                .locale(AppLocalization.activeLocale)
+        )]
         if payments.isEmpty {
-            lines.append("无实际付款")
+            lines.append(AppLocalization.string("无实际付款"))
         } else {
-            lines.append("\(payments.count) 笔实际付款")
+            lines.append(AppLocalization.format("%d 笔实际付款", payments.count))
             let groups = Dictionary(grouping: payments, by: { $0.money.currency })
             for currency in groups.keys.sorted(by: { $0.rawValue < $1.rawValue }) {
                 guard let values = groups[currency] else { continue }
@@ -780,7 +811,7 @@ private struct YearMonthCard: View {
             }
         }
         if forecastCount > 0 {
-            lines.append("自动续费 \(forecastCount) 项")
+            lines.append(AppLocalization.format("自动续费 %d 项", forecastCount))
         }
         return lines.joined(separator: "\n")
     }

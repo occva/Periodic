@@ -30,7 +30,7 @@ struct SummaryMetricCard: View {
             .foregroundStyle(.secondary)
             valueText
             if let detail {
-                Text(detail).font(.caption).foregroundStyle(.secondary)
+                Text(AppLocalization.string(detail)).font(.caption).foregroundStyle(.secondary)
             }
         }
         .frame(maxWidth: .infinity, minHeight: 92, alignment: .topLeading)

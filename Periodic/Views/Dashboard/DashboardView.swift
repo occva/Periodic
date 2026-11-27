@@ -74,7 +74,11 @@ struct DashboardView: View {
                 SummaryMetricCard(
                     title: "当前有效",
                     value: "\(analytics.effectiveRecurringCount + analytics.effectiveLifetimeCount)",
-                    detail: "周期 \(analytics.effectiveRecurringCount) · 终生 \(analytics.effectiveLifetimeCount)",
+                    detail: AppLocalization.format(
+                        "周期 %d · 终生 %d",
+                        analytics.effectiveRecurringCount,
+                        analytics.effectiveLifetimeCount
+                    ),
                     symbol: "checkmark.circle",
                     valueAccessibilityIdentifier: "dashboard-active-count",
                     action: { session.presentDashboardMetricList(.effective) }
@@ -149,7 +153,7 @@ struct DashboardView: View {
             headerAccessory: {
                 Picker("订阅范围", selection: $upcomingScope) {
                     ForEach(DashboardUpcomingScope.allCases) { scope in
-                        Text(scope.title).tag(scope)
+                        Text(AppLocalization.string(scope.shortTitleKey)).tag(scope)
                     }
                 }
                 .labelsHidden()
@@ -184,7 +188,7 @@ struct DashboardView: View {
     private var subscriptionList: some View {
         Group {
             if displayedUpcomingItems.isEmpty {
-                Text(upcomingScope.emptyMessage)
+                Text(AppLocalization.string(upcomingScope.emptyMessageKey))
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, minHeight: 72, alignment: .center)
             } else {
@@ -230,7 +234,7 @@ struct DashboardView: View {
         }
         .frame(maxHeight: .infinity)
         .safeAreaInset(edge: .bottom, alignment: .trailing, spacing: 4) {
-            Text("共 \(displayedUpcomingItems.count) 项")
+            Text(AppLocalization.format("共 %d 项", displayedUpcomingItems.count))
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
@@ -248,7 +252,10 @@ struct DashboardView: View {
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, minHeight: 90, alignment: .center)
             } else {
-                IndependentColumnLayout(minimumColumnWidth: 220, spacing: 12) {
+                LazyVGrid(
+                    columns: [GridItem(.adaptive(minimum: 480), spacing: 12, alignment: .top)],
+                    spacing: 8
+                ) {
                     ForEach(categoryForecastGroups) { group in
                         DisclosureGroup(
                             isExpanded: Binding(
@@ -278,15 +285,13 @@ struct DashboardView: View {
                                         .buttonStyle(.plain)
                                         .accessibilityLabel("查看 \(item.name) 的订阅详情")
                                         Text(item.name).lineLimit(1)
-                                        Spacer()
-                                        Text(
-                                            item.money.annualEstimate(
-                                                cycleMonths: item.cycleMonths ?? 1,
-                                                style: currencyDisplayStyle
-                                            )
-                                        )
-                                            .foregroundStyle(.secondary)
-                                            .monospacedDigit()
+                                        Spacer(minLength: 8)
+                                        Text(item.money.annualEstimate(
+                                            cycleMonths: item.cycleMonths ?? 1,
+                                            style: currencyDisplayStyle
+                                        ))
+                                        .foregroundStyle(.secondary)
+                                        .monospacedDigit()
                                     }
                                     .contentShape(Rectangle())
                                     .contextMenu {
@@ -297,14 +302,18 @@ struct DashboardView: View {
                             }
                             .padding(.top, 8)
                         } label: {
-                            HStack {
+                            HStack(spacing: 12) {
                                 Text(group.category.title)
-                                Spacer()
+                                    .lineLimit(1)
+                                Spacer(minLength: 8)
                                 Text(categoryAmount(for: group))
                                     .monospacedDigit()
+                                    .lineLimit(1)
                             }
                         }
-                        .padding(10)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 8)
+                        .background(.quaternary.opacity(0.35), in: .rect(cornerRadius: 10))
                         .help(categoryHelp(for: group))
                     }
                 }
@@ -451,8 +460,8 @@ struct DashboardView: View {
         guard let total = feature.exchangeRateQuote?.annualTotal(forecasts: group.forecasts) else {
             return AppLocalization.string("约值暂不可用")
         }
-        return String(
-            format: AppLocalization.string("约 %@"),
+        return AppLocalization.format(
+            "≈ %@",
             Money.display(total, currency: baseCurrency, style: currencyDisplayStyle)
         )
     }
@@ -506,17 +515,26 @@ private enum DashboardUpcomingScope: String, CaseIterable, Identifiable {
 
     var id: String { rawValue }
 
-    var title: String {
+    var title: String { AppLocalization.string(titleKey) }
+
+    var titleKey: String {
         switch self {
-        case .active: AppLocalization.string("正在订阅")
-        case .upcoming: AppLocalization.string("即将到期")
+        case .active: "正在订阅"
+        case .upcoming: "即将到期"
         }
     }
 
-    var emptyMessage: String {
+    var shortTitleKey: String {
         switch self {
-        case .active: AppLocalization.string("暂无正在订阅项目")
-        case .upcoming: AppLocalization.string("暂无到期项目")
+        case .active: "有效"
+        case .upcoming: "即将到期"
+        }
+    }
+
+    var emptyMessageKey: String {
+        switch self {
+        case .active: "暂无正在订阅项目"
+        case .upcoming: "暂无到期项目"
         }
     }
 }

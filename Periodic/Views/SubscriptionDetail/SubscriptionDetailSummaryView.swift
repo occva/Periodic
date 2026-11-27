@@ -9,27 +9,33 @@ struct SubscriptionDetailSummaryView: View {
         Grid(horizontalSpacing: 0, verticalSpacing: 0) {
             GridRow {
                 metric(
-                    title: analytics.subscription.billingKind == .recurring ? "当前到期" : "购买类型",
+                    title: AppLocalization.string(
+                        analytics.subscription.billingKind == .recurring ? "当前到期" : "购买类型"
+                    ),
                     value: analytics.nextDate?.displayText ?? analytics.subscription.billingKind.title,
                     detail: nextDateDetail
                 )
                 verticalSeparator
                 metric(
-                    title: "已管理",
+                    title: AppLocalization.string("已管理"),
                     value: analytics.managedDurationText,
-                    detail: "自 \(analytics.firstManagedDate.displayText)\n\(analytics.periods.count) 个周期"
+                    detail: AppLocalization.format(
+                        "自 %@\n%d 个周期",
+                        analytics.firstManagedDate.displayText,
+                        analytics.periods.count
+                    )
                 )
                 verticalSeparator
                 metric(
-                    title: "累计实付",
+                    title: AppLocalization.string("累计实付"),
                     value: totalsText(analytics.totalSpent),
-                    detail: "\(analytics.payments.count) 笔付款"
+                    detail: AppLocalization.format("%d 笔付款", analytics.payments.count)
                 )
                 verticalSeparator
                 metric(
-                    title: "实际月均",
+                    title: AppLocalization.string("实际月均"),
                     value: totalsText(analytics.actualMonthly),
-                    detail: "按已管理天数折算"
+                    detail: AppLocalization.string("按已管理天数折算")
                 )
             }
         }
@@ -69,12 +75,14 @@ struct SubscriptionDetailSummaryView: View {
 
 
     private var nextDateDetail: String {
-        guard let nextDate = analytics.nextDate else { return "不续费、不提醒" }
+        guard let nextDate = analytics.nextDate else {
+            return AppLocalization.string("不续费、不提醒")
+        }
         let days = nextDate.dayNumber - analytics.referenceDate.dayNumber
         return switch days {
-        case ..<0: "已过期 \(-days) 天"
-        case 0: "今天到期"
-        default: "还有 \(days) 天"
+        case ..<0: AppLocalization.format("已过期 %d 天", -days)
+        case 0: AppLocalization.string("今天到期")
+        default: AppLocalization.format("还有 %d 天", days)
         }
     }
 

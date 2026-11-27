@@ -31,12 +31,19 @@ struct OverviewView: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            quickViews
-            Divider()
-            table
-            Divider()
-            footer
+        Group {
+            if session.isLoading, !session.hasLoadedSubscriptions {
+                ProgressView(AppLocalization.string("正在读取订阅…"))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                VStack(spacing: 0) {
+                    quickViews
+                    Divider()
+                    table
+                    Divider()
+                    footer
+                }
+            }
         }
         .toolbar { toolbarContent }
         .errorAlert($error)
@@ -236,12 +243,22 @@ struct OverviewView: View {
 
     private var footer: some View {
         HStack(spacing: 16) {
-            Text("当前结果 \(items.count) / 全库 \(session.items.count)")
+            Text(AppLocalization.format(
+                "当前结果 %d / 全库 %d",
+                items.count,
+                session.items.count
+            ))
                 .accessibilityIdentifier("overview-result-count")
             Text(forecastSummary)
                 .foregroundStyle(.secondary)
             Spacer()
-            Text("停用 \(inactiveCount) · 终生 \(lifetimeCount) · 过期 \(expiredCount) · 日期未知 \(unknownDateCount)")
+            Text(AppLocalization.format(
+                "停用 %d · 终生 %d · 过期 %d · 日期未知 %d",
+                inactiveCount,
+                lifetimeCount,
+                expiredCount,
+                unknownDateCount
+            ))
                 .foregroundStyle(.secondary)
         }
         .font(.caption)
@@ -270,9 +287,9 @@ struct OverviewView: View {
                         Text(state.title).tag(Optional(state))
                     }
                 }
-                Picker("到期状态", selection: $session.overviewExpiryFilter) {
+                Picker(AppLocalization.string("到期状态"), selection: $session.overviewExpiryFilter) {
                     ForEach(OverviewExpiryFilter.allCases) { filter in
-                        Text(filter.title).tag(filter)
+                        Text(AppLocalization.string(filter.titleKey)).tag(filter)
                     }
                 }
                 Picker("服务类型", selection: $session.overviewCategory) {

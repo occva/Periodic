@@ -219,7 +219,7 @@ struct TemplateLibraryView: View {
                 if presentation == .embedded,
                    searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                    selection.categoryAssignment != nil {
-                    Text("从“全部模板”拖动模板到左侧分类。")
+                    Text(AppLocalization.string("从“全部模板”拖动模板到左侧分类。"))
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -358,9 +358,11 @@ struct TemplateLibraryView: View {
     }
 
     private var emptyStateTitle: String {
-        searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            ? "此分类暂无模板"
-            : "没有匹配模板"
+        AppLocalization.string(
+            searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? "此分类暂无模板"
+                : "没有匹配模板"
+        )
     }
 
     private func categoryTitle(for template: ServiceTemplateDTO) -> String {

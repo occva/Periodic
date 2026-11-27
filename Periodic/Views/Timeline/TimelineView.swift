@@ -203,15 +203,15 @@ struct TimelineView: View {
 
         ToolbarItem(placement: .secondaryAction) {
             Menu {
-                Button("订阅提醒 \(session.reminderCenterItemCount)") {
+                Button(AppLocalization.format("订阅提醒 %d", session.reminderCenterItemCount)) {
                     session.presentReminderCenter(scope: .all)
                 }
                 Divider()
-                Button("无日期 \(session.undatedCount)") {
+                Button(AppLocalization.format("无日期 %d", session.undatedCount)) {
                     specialCollection = .undated
                 }
                 .disabled(session.undatedCount == 0)
-                Button("终生 \(session.lifetimeCount)") {
+                Button(AppLocalization.format("终生 %d", session.lifetimeCount)) {
                     specialCollection = .lifetime
                 }
                 .disabled(session.lifetimeCount == 0)

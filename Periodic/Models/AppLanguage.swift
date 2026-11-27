@@ -38,18 +38,55 @@ enum AppLocalization {
     }
 
     static func string(_ key: String, table: String?) -> String {
-        activeBundle.localizedString(forKey: key, value: key, table: table)
+        string(key, table: table, language: selectedLanguage(in: .standard))
+    }
+
+    static func string(
+        _ key: String,
+        table: String? = nil,
+        language: AppLanguage
+    ) -> String {
+        bundle(for: language).localizedString(forKey: key, value: key, table: table)
+    }
+
+    static func format(_ key: String, _ arguments: CVarArg...) -> String {
+        let language = selectedLanguage(in: .standard)
+        return format(key, arguments: arguments, language: language)
+    }
+
+    static func format(
+        _ key: String,
+        arguments: [CVarArg],
+        language: AppLanguage
+    ) -> String {
+        String(
+            format: string(key, language: language),
+            locale: language.locale,
+            arguments: arguments
+        )
+    }
+
+    static var activeLanguage: AppLanguage { selectedLanguage(in: .standard) }
+
+    static var activeLocale: Locale { selectedLanguage(in: .standard).locale }
+    static func yearMonth(_ date: Date, language: AppLanguage? = nil) -> String {
+        let language = language ?? selectedLanguage(in: .standard)
+        return date.formatted(
+            .dateTime.year().month(.wide).locale(language.locale)
+        )
     }
 
     static var activeLanguageIdentifier: String {
-        let rawValue = UserDefaults.standard.string(forKey: PreferenceKey.language)
-        let language = rawValue.flatMap(AppLanguage.init(rawValue:)) ?? .system
+        let language = selectedLanguage(in: .standard)
         return language.localizationCode ?? Locale.autoupdatingCurrent.identifier
     }
 
-    private static var activeBundle: Bundle {
-        let rawValue = UserDefaults.standard.string(forKey: PreferenceKey.language)
-        let language = rawValue.flatMap(AppLanguage.init(rawValue:)) ?? .system
+    private static func selectedLanguage(in defaults: UserDefaults) -> AppLanguage {
+        defaults.string(forKey: PreferenceKey.language)
+            .flatMap(AppLanguage.init(rawValue:)) ?? .system
+    }
+
+    private static func bundle(for language: AppLanguage) -> Bundle {
         guard let code = language.localizationCode,
               let path = Bundle.main.path(forResource: code, ofType: "lproj"),
               let bundle = Bundle(path: path) else {
@@ -74,15 +111,19 @@ enum AppPreferenceValues {
         return value
     }
 
-    static var defaultCurrency: CurrencyCode {
-        let rawValue = UserDefaults.standard.string(forKey: PreferenceKey.defaultCurrency)
-        return rawValue.flatMap(CurrencyCode.init(rawValue:)) ?? .cny
+    static var defaultCurrency: CurrencyCode { defaultCurrency(in: .standard) }
+
+    static func defaultCurrency(in defaults: UserDefaults) -> CurrencyCode {
+        defaults.string(forKey: PreferenceKey.defaultCurrency)
+            .flatMap(CurrencyCode.init(rawValue:)) ?? .cny
     }
 
     static var currencyDisplayStyle: CurrencyDisplayStyle {
-        UserDefaults.standard.bool(forKey: PreferenceKey.usesCurrencySymbols)
-            ? .symbol
-            : .code
+        currencyDisplayStyle(in: .standard)
+    }
+
+    static func currencyDisplayStyle(in defaults: UserDefaults) -> CurrencyDisplayStyle {
+        defaults.bool(forKey: PreferenceKey.usesCurrencySymbols) ? .symbol : .code
     }
 
     static var exchangeRateBaseCurrency: CurrencyCode {

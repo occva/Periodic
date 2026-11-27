@@ -45,13 +45,15 @@ enum OverviewExpiryFilter: String, CaseIterable, Identifiable {
 
     var id: String { rawValue }
 
-    var title: String {
+    var titleKey: String {
         switch self {
-        case .all: AppLocalization.string("全部到期状态")
-        case .effective: AppLocalization.string("未过期")
-        case .expired: AppLocalization.string("已过期")
-        case .unknownDate: AppLocalization.string("日期未知")
-        case .lifetime: AppLocalization.string("永久有效")
+        case .all: "全部到期状态"
+        case .effective: "未过期"
+        case .expired: "已过期"
+        case .unknownDate: "日期未知"
+        case .lifetime: "永久有效"
         }
     }
+
+    var title: String { AppLocalization.string(titleKey) }
 }

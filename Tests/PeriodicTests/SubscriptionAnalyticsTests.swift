@@ -137,8 +137,8 @@ struct SubscriptionAnalyticsTests {
         let item = makeListItem(makeInput(name: "已过期服务", expiry: expiry))
 
         #expect(item.managementState == .active)
-        #expect(item.managementStatus(relativeTo: anchor) == "已过期")
-        #expect(item.expiryStatus(relativeTo: anchor) == "已过期")
+        #expect(item.managementStatus(relativeTo: anchor) == AppLocalization.string("已过期"))
+        #expect(item.expiryStatus(relativeTo: anchor) == AppLocalization.string("已过期"))
         #expect(item.remainingDaysProgress(relativeTo: anchor) == 0)
     }
 
@@ -157,11 +157,11 @@ struct SubscriptionAnalyticsTests {
             makeInput(name: "远期", expiry: LocalDate(dayNumber: anchor.dayNumber + 61))
         )
 
-        #expect(today.expiryStatus(relativeTo: anchor) == "今天到期")
-        #expect(tomorrow.expiryStatus(relativeTo: anchor) == "1 天内")
-        #expect(near.expiryStatus(relativeTo: anchor) == "7 天内")
-        #expect(eightDays.expiryStatus(relativeTo: anchor) == "8 天内")
-        #expect(far.expiryStatus(relativeTo: anchor) == "61 天内")
+        #expect(today.expiryStatus(relativeTo: anchor) == AppLocalization.string("今天到期"))
+        #expect(tomorrow.expiryStatus(relativeTo: anchor) == AppLocalization.format("%d 天内", 1))
+        #expect(near.expiryStatus(relativeTo: anchor) == AppLocalization.format("%d 天内", 7))
+        #expect(eightDays.expiryStatus(relativeTo: anchor) == AppLocalization.format("%d 天内", 8))
+        #expect(far.expiryStatus(relativeTo: anchor) == AppLocalization.format("%d 天内", 61))
     }
 
     @Test func tableProgressUsesAbsoluteRemainingDaysOnHundredDayScale() {

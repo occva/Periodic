@@ -68,7 +68,7 @@ struct SubscriptionDetailHeaderView: View {
     private var actions: some View {
         HStack(spacing: 10) {
             renewalActions
-            Button("编辑订阅", action: onEditSubscription)
+            Button(AppLocalization.string("编辑订阅"), action: onEditSubscription)
                 .buttonStyle(.glass)
         }
     }
@@ -84,11 +84,11 @@ struct SubscriptionDetailHeaderView: View {
     private var renewalActions: some View {
         if subscription.automaticallyRenews {
             if canConfirmRenewal {
-                Button("未续费", action: onMarkNotRenewed)
+                Button(AppLocalization.string("未续费"), action: onMarkNotRenewed)
                     .disabled(isConfirmingRenewal)
                     .buttonStyle(.glass)
 
-                Button("已续费", action: onConfirmRenewal)
+                Button(AppLocalization.string("已续费"), action: onConfirmRenewal)
                 .disabled(isConfirmingRenewal)
                 .buttonStyle(.glassProminent)
                 .accessibilityHint("更新当前周期并添加续费周期和消费记录")

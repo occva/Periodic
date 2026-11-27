@@ -12,33 +12,33 @@ struct ToolbarSearchButton: View {
         Button {
             isPresented.toggle()
         } label: {
-            Label("搜索", systemImage: "magnifyingglass")
+            Label(AppLocalization.string("搜索"), systemImage: "magnifyingglass")
         }
         .keyboardShortcut("f", modifiers: .command)
-        .help("搜索（⌘F）")
+        .help(AppLocalization.string("搜索（⌘F）"))
         .popover(isPresented: $isPresented, arrowEdge: .top) {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 8) {
-                    TextField(prompt, text: $text)
+                    TextField(AppLocalization.string(prompt), text: $text)
                         .textFieldStyle(.roundedBorder)
                         .focused($isFieldFocused)
 
                     if !text.isEmpty {
-                        Button("清除", systemImage: "xmark.circle.fill") {
+                        Button(AppLocalization.string("清除"), systemImage: "xmark.circle.fill") {
                             text = ""
                         }
                         .labelStyle(.iconOnly)
                         .buttonStyle(.plain)
-                        .help("清除搜索")
+                        .help(AppLocalization.string("清除搜索"))
                     }
                 }
 
                 HStack {
-                    Text("输入时即时筛选")
+                    Text(AppLocalization.string("输入时即时筛选"))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     Spacer()
-                    Button("关闭") { isPresented = false }
+                    Button(AppLocalization.string("关闭")) { isPresented = false }
                         .keyboardShortcut(.cancelAction)
                 }
             }

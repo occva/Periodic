@@ -26,7 +26,8 @@ struct ExchangeRateSettingsView: View {
     private var visibleRows: [ExchangeRateRow] {
         let selected = Set(selectedCurrencies.map(\.rawValue))
         return feature.catalog?.rows.filter {
-            $0.matches(searchText) && (scope == .all || selected.contains($0.currencyCode))
+            $0.matches(searchText, locale: AppLocalization.activeLocale)
+                && (scope == .all || selected.contains($0.currencyCode))
         } ?? []
     }
 
@@ -44,16 +45,16 @@ struct ExchangeRateSettingsView: View {
 
     private var controls: some View {
         HStack {
-            Picker("范围", selection: $scope) {
+            Picker(AppLocalization.string("范围"), selection: $scope) {
                 ForEach(CurrencyScope.allCases) { option in
-                    Text(option.title).tag(option)
+                    Text(AppLocalization.string(option.title)).tag(option)
                 }
             }
             .labelsHidden()
             .pickerStyle(.segmented)
             .frame(width: 110)
 
-            Picker("基准货币", selection: $baseCurrency) {
+            Picker(AppLocalization.string("基准货币"), selection: $baseCurrency) {
                 ForEach(selectedCurrencies) { currency in
                     Text(currency.rawValue).tag(currency)
                 }
@@ -61,7 +62,7 @@ struct ExchangeRateSettingsView: View {
             .pickerStyle(.menu)
             .frame(width: 150)
 
-            TextField("搜索币种", text: $searchText)
+            TextField(AppLocalization.string("搜索币种"), text: $searchText)
                 .textFieldStyle(.roundedBorder)
                 .frame(width: 190)
                 .accessibilityIdentifier("exchange-rate-search-field")
@@ -89,28 +90,34 @@ struct ExchangeRateSettingsView: View {
         if let catalog = feature.catalog {
             HStack(spacing: 6) {
                 Text("Frankfurter v2")
-                Text("最新数据日期 \(catalog.latestDate)")
-                Text("本地更新 \(catalog.fetchedAt.formatted(date: .abbreviated, time: .shortened))")
+                Text(AppLocalization.format("最新数据日期 %@", catalog.latestDate))
+                Text(AppLocalization.format(
+                    "本地更新 %@",
+                    catalog.fetchedAt.formatted(
+                        .dateTime.year().month().day().hour().minute()
+                            .locale(AppLocalization.activeLocale)
+                    )
+                ))
                 if catalog.isStale {
-                    Text("缓存数据")
+                    Text(AppLocalization.string("缓存数据"))
                 }
                 Spacer()
-                Text("共 \(catalog.rows.count) 种")
+                Text(AppLocalization.format("共 %d 种", catalog.rows.count))
             }
             .font(.caption)
             .foregroundStyle(.secondary)
             .accessibilityElement(children: .combine)
         } else if feature.isLoading {
-            ProgressView("正在下载完整汇率列表…")
+            ProgressView(AppLocalization.string("正在下载完整汇率列表…"))
                 .controlSize(.small)
         } else {
-            Text("尚无本地汇率数据")
+            Text(AppLocalization.string("尚无本地汇率数据"))
                 .font(.callout)
                 .foregroundStyle(.secondary)
         }
 
         if !CurrencyPreferences.canEditSelectedCurrencies() {
-            Text("样本模式固定启用全部样本币种，不会修改正式币种偏好。")
+            Text(AppLocalization.string("样本模式固定启用全部样本币种，不会修改正式币种偏好。"))
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
@@ -127,7 +134,7 @@ struct ExchangeRateSettingsView: View {
         Table(visibleRows) {
             TableColumn("") { row in
                 if let currency = CurrencyCode(rawValue: row.currencyCode) {
-                    Toggle("选择 \(row.currencyCode)", isOn: selectionBinding(for: currency))
+                    Toggle(AppLocalization.format("选择 %@", row.currencyCode), isOn: selectionBinding(for: currency))
                         .labelsHidden()
                         .toggleStyle(.checkbox)
                         .disabled(
@@ -138,23 +145,23 @@ struct ExchangeRateSettingsView: View {
             }
             .width(28)
 
-            TableColumn("币种") { row in
+            TableColumn(AppLocalization.string("币种")) { row in
                 Text(row.currencyCode)
                     .font(.body.monospaced())
             }
             .width(min: 70, ideal: 90, max: 110)
 
-            TableColumn("名称") { row in
-                Text(row.localizedName)
+            TableColumn(AppLocalization.string("名称")) { row in
+                Text(row.localizedName(locale: AppLocalization.activeLocale))
             }
 
-            TableColumn("数据日期") { row in
+            TableColumn(AppLocalization.string("数据日期")) { row in
                 Text(row.date)
                     .monospacedDigit()
             }
             .width(min: 90, ideal: 100, max: 110)
 
-            TableColumn("1 \(baseCurrency.rawValue) 可兑换") { row in
+            TableColumn(AppLocalization.format("1 %@ 可兑换", baseCurrency.rawValue)) { row in
                 Text(formatRate(row.rate))
                     .monospacedDigit()
                     .frame(maxWidth: .infinity, alignment: .trailing)

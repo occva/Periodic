@@ -115,7 +115,7 @@ struct SubscriptionEditorView: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Text(editorTitle)
+                Text(AppLocalization.string(editorTitle))
                     .font(.title2.weight(.semibold))
                 Spacer()
             }
@@ -124,24 +124,24 @@ struct SubscriptionEditorView: View {
             Divider()
 
             Form {
-                Section("基本信息") {
-                    TextField("名称", text: $name, prompt: Text("例如：哔哩哔哩大会员"))
+                Section(AppLocalization.string("基本信息")) {
+                    TextField(AppLocalization.string("名称"), text: $name, prompt: Text(AppLocalization.string("例如：哔哩哔哩大会员")))
                         .accessibilityIdentifier("subscription-name")
 
-                    Picker("服务类型", selection: $category) {
+                    Picker(AppLocalization.string("服务类型"), selection: $category) {
                         ForEach(ServiceCategory.allCases) { category in
-                            Text(category.title).tag(category)
+                            Text(AppLocalization.string(category.title)).tag(category)
                         }
                     }
 
-                    Picker("管理状态", selection: $managementState) {
+                    Picker(AppLocalization.string("管理状态"), selection: $managementState) {
                         ForEach(ManagementState.allCases) { state in
-                            Text(state.title).tag(state)
+                            Text(AppLocalization.string(state.title)).tag(state)
                         }
                     }
                 }
 
-                Section("图标") {
+                Section(AppLocalization.string("图标")) {
                     HStack(spacing: 12) {
                         ServiceIconView(
                             iconResourceName: iconResourceName,
@@ -153,7 +153,7 @@ struct SubscriptionEditorView: View {
                         .accessibilityLabel(iconDescription)
                         Spacer()
                         if iconResourceName != nil || iconURLString != nil {
-                            Button("移除图片") {
+                            Button(AppLocalization.string("移除图片")) {
                                 iconResourceName = nil
                                 iconURLString = nil
                             }
@@ -163,40 +163,40 @@ struct SubscriptionEditorView: View {
                             iconResourceName = nil
                             iconURLString = write.reference
                         }
-                        Button("Apple 搜索") { isPresentingIconPicker = true }
+                        Button(AppLocalization.string("Apple 搜索")) { isPresentingIconPicker = true }
                             .accessibilityIdentifier("search-apple-icon")
                     }
                 }
 
-                Section("计费与价格") {
-                    Picker("计费类型", selection: $billingKind) {
+                Section(AppLocalization.string("计费与价格")) {
+                    Picker(AppLocalization.string("计费类型"), selection: $billingKind) {
                         ForEach(BillingKind.allCases) { kind in
-                            Text(kind.title).tag(kind)
+                            Text(AppLocalization.string(kind.title)).tag(kind)
                         }
                     }
                     .pickerStyle(.segmented)
 
                     if billingKind == .recurring {
-                        Picker("周期", selection: $billingCycle) {
+                        Picker(AppLocalization.string("周期"), selection: $billingCycle) {
                             ForEach(BillingCycle.allCases) { cycle in
-                                Text(cycle.title).tag(cycle)
+                                Text(AppLocalization.string(cycle.title)).tag(cycle)
                             }
                         }
                     }
 
-                    Toggle("多人拼车", isOn: $sharingDraft.isEnabled)
+                    Toggle(AppLocalization.string("多人拼车"), isOn: $sharingDraft.isEnabled)
                         .accessibilityIdentifier("subscription-sharing-enabled")
 
                     if !sharingDraft.isEnabled {
                         LabeledContent(AppLocalization.string(billingKind == .recurring ? "周期价格" : "一次性价格")) {
                             HStack(spacing: 8) {
-                                TextField("金额", text: $amountText, prompt: Text("0.00"))
+                                TextField(AppLocalization.string("金额"), text: $amountText, prompt: Text("0.00"))
                                     .labelsHidden()
                                     .multilineTextAlignment(.trailing)
                                     .monospacedDigit()
                                     .frame(width: 150)
                                     .accessibilityIdentifier("subscription-amount")
-                                Picker("币种", selection: $currency) {
+                                Picker(AppLocalization.string("币种"), selection: $currency) {
                                     ForEach(CurrencyPreferences.availableCurrencies(
                                         from: selectedCurrenciesRaw,
                                         including: currency
@@ -225,35 +225,37 @@ struct SubscriptionEditorView: View {
                     )
                 }
 
-                Section("有效期") {
-                    Toggle("设置开始日期", isOn: $hasStartDate)
+                Section(AppLocalization.string("有效期")) {
+                    Toggle(AppLocalization.string("设置开始日期"), isOn: $hasStartDate)
                     if hasStartDate {
-                        DatePicker("开始日期", selection: $startDate, displayedComponents: .date)
+                        DatePicker(AppLocalization.string("开始日期"), selection: $startDate, displayedComponents: .date)
+                            .environment(\.locale, AppLocalization.activeLocale)
                     }
 
                     if billingKind == .recurring {
-                        Toggle("设置到期日期", isOn: $hasExpiryDate)
+                        Toggle(AppLocalization.string("设置到期日期"), isOn: $hasExpiryDate)
                             .accessibilityIdentifier("subscription-expiry-enabled")
                         if hasExpiryDate {
-                            DatePicker("到期日期", selection: $expiryDate, displayedComponents: .date)
+                            DatePicker(AppLocalization.string("到期日期"), selection: $expiryDate, displayedComponents: .date)
+                                .environment(\.locale, AppLocalization.activeLocale)
                                 .accessibilityIdentifier("subscription-expiry")
                         }
                     } else {
-                        LabeledContent("有效期", value: "永久有效")
+                        LabeledContent(AppLocalization.string("有效期"), value: AppLocalization.string("永久有效"))
                     }
                 }
 
-                Section("提醒与备注") {
+                Section(AppLocalization.string("提醒与备注")) {
                     if billingKind == .recurring {
-                        Toggle("到期提醒", isOn: $reminderEnabled)
+                        Toggle(AppLocalization.string("到期提醒"), isOn: $reminderEnabled)
                         Toggle(AppLocalization.string(sharingDraft.isEnabled ? "拼车续期确认" : "服务商自动续费"), isOn: $automaticallyRenews)
                             .disabled(managementState != .active)
                             .accessibilityHint("到期日提醒确认，Periodic 不会自动扣款或延长周期")
 
                         if reminderEnabled && !automaticallyRenews {
-                            Picker("提醒时间", selection: reminderTimingBinding) {
+                            Picker(AppLocalization.string("提醒时间"), selection: reminderTimingBinding) {
                                 ForEach(SubscriptionReminderTiming.allCases) { timing in
-                                    Text(timing.title).tag(timing)
+                                    Text(AppLocalization.string(timing.title)).tag(timing)
                                 }
                             }
                             .pickerStyle(.menu)
@@ -289,7 +291,7 @@ struct SubscriptionEditorView: View {
                             .foregroundStyle(.secondary)
                     }
 
-                    TextField("备注", text: $note, axis: .vertical)
+                    TextField(AppLocalization.string("备注"), text: $note, axis: .vertical)
                         .lineLimit(3...6)
                 }
             }
@@ -309,7 +311,7 @@ struct SubscriptionEditorView: View {
 
             HStack {
                 Spacer()
-                Button("取消", action: requestDismiss)
+                Button(AppLocalization.string("取消"), action: requestDismiss)
                     .keyboardShortcut(.cancelAction)
                     .disabled(isSaving)
                     .buttonStyle(.glass)
@@ -319,7 +321,7 @@ struct SubscriptionEditorView: View {
                     if isSaving {
                         ProgressView().controlSize(.small)
                     } else {
-                        Text("保存")
+                        Text(AppLocalization.string("保存"))
                     }
                 }
                 .keyboardShortcut(.return, modifiers: .command)

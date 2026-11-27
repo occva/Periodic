@@ -48,15 +48,14 @@ struct ExchangeRateRow: Identifiable, Equatable, Sendable {
 
     var id: String { currencyCode }
 
-    var localizedName: String {
-        Locale.autoupdatingCurrent.localizedString(forCurrencyCode: currencyCode)
-            ?? currencyCode
+    func localizedName(locale: Locale) -> String {
+        locale.localizedString(forCurrencyCode: currencyCode) ?? currencyCode
     }
 
-    func matches(_ query: String) -> Bool {
+    func matches(_ query: String, locale: Locale) -> Bool {
         let normalized = query.trimmingCharacters(in: .whitespacesAndNewlines)
         return normalized.isEmpty
             || currencyCode.localizedStandardContains(normalized)
-            || localizedName.localizedStandardContains(normalized)
+            || localizedName(locale: locale).localizedStandardContains(normalized)
     }
 }

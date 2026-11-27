@@ -14,54 +14,83 @@ struct SubscriptionDomainTests {
         #expect(SubscriptionReminderScope.allCases == [.all, .today, .pendingRenewal])
         #expect(
             SubscriptionReminderScope.allCases.map(\.title)
-                == ["全部提醒", "今日到期", "待续费"]
+                == ["全部提醒", "今日到期", "待续费"].map(AppLocalization.string)
         )
     }
 
-    @Test func languageAndCurrencyPreferencesResolvePersistedValues() {
-        let defaults = UserDefaults.standard
-        let previousLanguage = defaults.string(forKey: PreferenceKey.language)
-        let previousCurrency = defaults.string(forKey: PreferenceKey.defaultCurrency)
-        let previousUsesCurrencySymbols = defaults.object(
-            forKey: PreferenceKey.usesCurrencySymbols
-        ) as? Bool
-        defer {
-            if let previousLanguage {
-                defaults.set(previousLanguage, forKey: PreferenceKey.language)
-            } else {
-                defaults.removeObject(forKey: PreferenceKey.language)
-            }
-            if let previousCurrency {
-                defaults.set(previousCurrency, forKey: PreferenceKey.defaultCurrency)
-            } else {
-                defaults.removeObject(forKey: PreferenceKey.defaultCurrency)
-            }
-            if let previousUsesCurrencySymbols {
-                defaults.set(
-                    previousUsesCurrencySymbols,
-                    forKey: PreferenceKey.usesCurrencySymbols
-                )
-            } else {
-                defaults.removeObject(forKey: PreferenceKey.usesCurrencySymbols)
-            }
-        }
+    @Test func languageAndCurrencyPreferencesResolvePersistedValues() throws {
+        let suiteName = "SubscriptionDomainTests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
 
-        defaults.set(AppLanguage.english.rawValue, forKey: PreferenceKey.language)
         defaults.set(CurrencyCode.usd.rawValue, forKey: PreferenceKey.defaultCurrency)
         defaults.set(true, forKey: PreferenceKey.usesCurrencySymbols)
 
-        #expect(AppDestination.dashboard.title == "Home")
-        #expect(AppDestination.calendar.title == "Calendar")
-        #expect(AppDestination.report.title == "Report")
-        #expect(TimelineRange.sixMonths.title == "6 Months")
-        #expect(TimelineRange.threeYears.title == "3 Years")
-        #expect(AppPreferenceValues.defaultCurrency == .usd)
-        #expect(AppPreferenceValues.currencyDisplayStyle == .symbol)
+        #expect(AppLocalization.string("首页", language: .english) == "Home")
+        #expect(AppLocalization.string("日历", language: .english) == "Calendar")
+        #expect(AppLocalization.string("报告", language: .english) == "Report")
+        #expect(AppLocalization.string("6 月", language: .english) == "6m")
+        #expect(AppLocalization.string("3 年", language: .english) == "3y")
+        #expect(AppDestination.allCases.map {
+            AppLocalization.string($0.titleKey, language: .english)
+        } == ["Home", "Calendar", "Report", "Timeline", "Table", "Templates"])
+        #expect(AppLocalization.format(
+            "自动续费 %d 项",
+            arguments: [3],
+            language: .english
+        ) == "3 automatic renewals")
+        #expect(AppLocalization.format(
+            "%d 笔付款",
+            arguments: [12],
+            language: .english
+        ) == "12 payments")
+        #expect(AppLocalization.format(
+            "%d 年 %d 个月",
+            arguments: [2, 3],
+            language: .english
+        ) == "2y 3mo")
+        #expect(AppPreferenceValues.defaultCurrency(in: defaults) == .usd)
+        #expect(AppPreferenceValues.currencyDisplayStyle(in: defaults) == .symbol)
+        let month = try #require(LocalDate(year: 2026, month: 11, day: 1))
+        #expect(AppLocalization.yearMonth(month.date(), language: .english) == "November 2026")
+        #expect(AppLocalization.string("本地图片", language: .english) == "Local")
+        #expect(AppLocalization.format(
+            "%d 笔（短）",
+            arguments: [18],
+            language: .english
+        ) == "18 times")
+        #expect(AppLocalization.string("到期自动续费", language: .english) == "Renewals Due")
+        #expect(AppLocalization.string(
+            "从“全部模板”拖动模板到左侧分类。",
+            language: .english
+        ) == "Drag templates from All Templates to a category in the sidebar.")
+        #expect(AppLocalization.string("本机 MCP 服务", language: .english) == "Local MCP Service")
+        #expect(AppLocalization.string("运行中", language: .english) == "Running")
+        #expect(AppLocalization.format(
+            "%d 项权限",
+            arguments: [4],
+            language: .english
+        ) == "4 permissions")
+        #expect(AppLocalization.format(
+            "关于 %@",
+            arguments: ["Periodic Dev"],
+            language: .english
+        ) == "About Periodic Dev")
+        #expect(AppLocalization.string("服务", language: .english) == "Services")
+        #expect(AppLocalization.string("设置…", language: .english) == "Settings…")
+        #expect(AppLocalization.format(
+            "≈ %@",
+            arguments: ["CNY 100.00"],
+            language: .english
+        ) == "≈ CNY 100.00")
     }
 
     @Test func mainSidebarOrderAndTitlesMatchProductNavigation() {
         #expect(AppDestination.allCases == [.dashboard, .calendar, .report, .timeline, .overview, .templates])
-        #expect(AppDestination.allCases.map(\.title) == ["首页", "日历", "报告", "时间轴视图", "表格视图", "模板管理"])
+        #expect(
+            AppDestination.allCases.map(\.titleKey)
+                == ["首页", "日历", "报告", "时间轴视图", "表格视图", "模板管理"]
+        )
     }
 
     @Test func builtinCatalogContainsOnlyTemplatesWithBundledIcons() throws {
@@ -103,12 +132,20 @@ struct SubscriptionDomainTests {
     @Test func moneyRespectsCurrencyPrecision() throws {
         let cny = try Money.parse("88.50", currency: .cny)
         #expect(cny.minorUnits == 8_850)
-        #expect(cny.displayText == "CNY 88.50")
-        #expect(cny.displayText(style: .symbol) == "¥88.50（人民币）")
+        #expect(cny.displayText(style: .code) == "CNY 88.50")
+        #expect(cny.displayText(style: .symbol) == AppLocalization.format(
+            "%@（%@）",
+            "¥88.50",
+            AppLocalization.string("人民币")
+        ))
 
         let jpy = try Money.parse("88", currency: .jpy)
         #expect(jpy.minorUnits == 88)
-        #expect(jpy.displayText(style: .symbol) == "¥88（日元）")
+        #expect(jpy.displayText(style: .symbol) == AppLocalization.format(
+            "%@（%@）",
+            "¥88",
+            AppLocalization.string("日元")
+        ))
         #expect(throws: Money.ValidationError.self) {
             try Money.parse("88.5", currency: .jpy)
         }
@@ -118,7 +155,11 @@ struct SubscriptionDomainTests {
         #expect(annual.annualAmount(cycleMonths: 12) == 120)
         #expect(
             annual.monthlyEstimate(cycleMonths: 12, style: .symbol)
-                == "¥10.00（人民币）"
+                == AppLocalization.format(
+                    "%@（%@）",
+                    "¥10.00",
+                    AppLocalization.string("人民币")
+                )
         )
         #expect(
             annual.prorated(from: 12, to: 3)

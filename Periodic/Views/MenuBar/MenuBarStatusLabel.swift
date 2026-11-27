@@ -10,46 +10,61 @@ struct MenuBarStatusLabel: View {
     let services: AppServices
 
     var body: some View {
-        HStack(spacing: 3) {
-            Image("MenuBarIcon")
-                .renderingMode(.template)
-            if let count = feature.snapshot?.dueTodayCount, count > 0 {
-                Text(count > 99 ? "99+" : "\(count)")
+        statusLabel
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(feature.statusItemAccessibilityLabel)
+            .help(feature.statusItemAccessibilityLabel)
+            .task {
+                await feature.reload(
+                    using: services,
+                    targetCurrency: baseCurrency,
+                    shouldLoadExchangeRates: showsForecasts
+                )
             }
-        }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(feature.statusItemAccessibilityLabel)
-        .help(feature.statusItemAccessibilityLabel)
-        .task {
-            await feature.reload(
-                using: services,
-                targetCurrency: baseCurrency,
-                shouldLoadExchangeRates: showsForecasts
-            )
-        }
-        .onChange(of: services.subscriptionDataVersion) { _, _ in
-            reload()
-        }
-        .onChange(of: scenePhase) { _, phase in
-            if phase == .active {
+            .onChange(of: services.subscriptionDataVersion) { _, _ in
                 reload()
             }
+            .onChange(of: scenePhase) { _, phase in
+                if phase == .active {
+                    reload()
+                }
+            }
+            .onChange(of: baseCurrency) { _, _ in
+                reload()
+            }
+            .onChange(of: showsForecasts) { _, _ in
+                reload()
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in
+                reload()
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .NSSystemClockDidChange)) { _ in
+                reload()
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .NSSystemTimeZoneDidChange)) { _ in
+                reload()
+            }
+    }
+
+    @ViewBuilder
+    private var statusLabel: some View {
+        if let dueCountText {
+            Label {
+                Text(dueCountText)
+            } icon: {
+                Image(nsImage: MenuBarLogo.image)
+                    .renderingMode(.original)
+            }
+            .labelStyle(.titleAndIcon)
+        } else {
+            Image(nsImage: MenuBarLogo.image)
+                .renderingMode(.original)
         }
-        .onChange(of: baseCurrency) { _, _ in
-            reload()
-        }
-        .onChange(of: showsForecasts) { _, _ in
-            reload()
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in
-            reload()
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .NSSystemClockDidChange)) { _ in
-            reload()
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .NSSystemTimeZoneDidChange)) { _ in
-            reload()
-        }
+    }
+
+    private var dueCountText: String? {
+        guard let count = feature.snapshot?.dueTodayCount, count > 0 else { return nil }
+        return count > 99 ? "99+" : "\(count)"
     }
 
     private func reload() {
@@ -61,4 +76,16 @@ struct MenuBarStatusLabel: View {
             )
         }
     }
+}
+
+@MainActor
+private enum MenuBarLogo {
+    static let image: NSImage = {
+        guard let image = NSApplication.shared.applicationIconImage.copy() as? NSImage else {
+            return NSImage(size: NSSize(width: 18, height: 18))
+        }
+        image.size = NSSize(width: 18, height: 18)
+        image.isTemplate = false
+        return image
+    }()
 }

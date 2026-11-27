@@ -141,7 +141,7 @@ struct ReportView: View {
 
     private var heroSummary: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("\(report.items.count) 笔付款")
+            Text(AppLocalization.format("%d 笔付款", report.items.count))
                 .font(.title2.weight(.semibold))
             Text(periodDescription)
                 .font(.callout)
@@ -158,7 +158,7 @@ struct ReportView: View {
                         Text(totalText(total))
                             .font(.system(.title2, design: .rounded, weight: .semibold))
                             .monospacedDigit()
-                        Text("\(total.paymentCount) 笔")
+                        Text(AppLocalization.format("%d 笔", total.paymentCount))
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -187,7 +187,11 @@ struct ReportView: View {
             ReportMetric(
                 title: "当前有效",
                 value: String(session.analytics.effectiveRecurringCount + session.analytics.effectiveLifetimeCount),
-                detail: "周期 \(session.analytics.effectiveRecurringCount) · 终生 \(session.analytics.effectiveLifetimeCount)",
+                detail: AppLocalization.format(
+                    "周期 %d · 终生 %d",
+                    session.analytics.effectiveRecurringCount,
+                    session.analytics.effectiveLifetimeCount
+                ),
                 symbol: "checkmark.circle"
             )
             ReportMetric(
@@ -205,7 +209,8 @@ struct ReportView: View {
             ReportMetric(
                 title: "付款记录",
                 value: String(report.items.count),
-                detail: displayedYear.map { "\($0) 年" } ?? "全部历史",
+                detail: displayedYear.map { AppLocalization.format("%d 年", $0) }
+                    ?? AppLocalization.string("全部历史"),
                 symbol: "creditcard"
             )
         }
@@ -239,7 +244,7 @@ struct ReportView: View {
                     insightMetric(
                         title: "有付款日期",
                         value: String(report.uniquePaymentDayCount),
-                        detail: "共 \(report.items.count) 笔付款",
+                        detail: AppLocalization.format("共 %d 笔付款", report.items.count),
                         symbol: "calendar.badge.checkmark"
                     )
                 }
@@ -276,14 +281,14 @@ struct ReportView: View {
         symbol: String
     ) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            Label(title, systemImage: symbol)
+            Label(AppLocalization.string(title), systemImage: symbol)
                 .font(.caption)
                 .foregroundStyle(.secondary)
             Text(value)
                 .font(.headline)
                 .monospacedDigit()
                 .lineLimit(1)
-            Text(detail)
+            Text(AppLocalization.string(detail))
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
@@ -345,9 +350,9 @@ struct ReportView: View {
                                     style: currencyDisplayStyle
                                 ))
                                 .monospacedDigit()
-                                Text("\(total.paymentCount) 笔")
+                                Text(AppLocalization.format("%d 笔（短）", total.paymentCount))
                                     .foregroundStyle(.secondary)
-                                    .frame(width: 48, alignment: .trailing)
+                                    .frame(width: 56, alignment: .trailing)
                             }
                             .font(.callout)
                             .help("\(total.category.title) · \(Money.display(total.amount, currency: chartCurrency, style: currencyDisplayStyle)) · \(total.paymentCount) 笔")
@@ -407,7 +412,7 @@ struct ReportView: View {
                                 Text(totalText(total))
                                     .fontWeight(.semibold)
                                     .monospacedDigit()
-                                Text("\(total.paymentCount) 笔")
+                                Text(AppLocalization.format("%d 笔", total.paymentCount))
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                             }
@@ -448,7 +453,7 @@ struct ReportView: View {
                                 )
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(total.subscriptionName).lineLimit(1)
-                                    Text("\(total.paymentCount) 笔")
+                                    Text(AppLocalization.format("%d 笔", total.paymentCount))
                                         .font(.caption)
                                         .foregroundStyle(.secondary)
                                 }
@@ -501,8 +506,8 @@ struct ReportView: View {
                             .frame(width: 8, height: 8)
                             .padding(.top, 5)
                         VStack(alignment: .leading, spacing: 3) {
-                            Text(checkup.title).font(.callout.weight(.semibold))
-                            Text(checkup.detail).font(.caption).foregroundStyle(.secondary)
+                            Text(AppLocalization.string(checkup.title)).font(.callout.weight(.semibold))
+                            Text(AppLocalization.string(checkup.detail)).font(.caption).foregroundStyle(.secondary)
                         }
                         Spacer()
                     }
@@ -517,13 +522,13 @@ struct ReportView: View {
     private var reportCheckups: [ReportCheckup] {
         var values: [ReportCheckup] = []
         if session.analytics.expiredCount > 0 {
-            values.append(.init(id: "expired", title: "\(session.analytics.expiredCount) 项订阅已过期", detail: "检查是否需要续费、停用或修正到期日期。", color: .orange))
+            values.append(.init(id: "expired", title: AppLocalization.format("%d 项订阅已过期", session.analytics.expiredCount), detail: "检查是否需要续费、停用或修正到期日期。", color: .orange))
         }
         if session.analytics.unknownDateCount > 0 {
-            values.append(.init(id: "unknown", title: "\(session.analytics.unknownDateCount) 项周期订阅缺少日期", detail: "补充日期后才能进入到期提醒和成本预估。", color: .orange))
+            values.append(.init(id: "unknown", title: AppLocalization.format("%d 项周期订阅缺少日期", session.analytics.unknownDateCount), detail: "补充日期后才能进入到期提醒和成本预估。", color: .orange))
         }
         if !session.automaticRenewalDueItems.isEmpty {
-            values.append(.init(id: "renewal", title: "\(session.automaticRenewalDueItems.count) 项待确认续费", detail: "这些项目已到自动续费确认日期。", color: .red))
+            values.append(.init(id: "renewal", title: AppLocalization.format("%d 项待确认续费", session.automaticRenewalDueItems.count), detail: "这些项目已到自动续费确认日期。", color: .red))
         }
         if report.items.isEmpty {
             values.append(.init(id: "payments", title: "所选期间尚无付款记录", detail: "当前价格不会自动成为实际支出。", color: .secondary))
@@ -555,7 +560,7 @@ struct ReportView: View {
                         Text(monthGroupTitle(selectedPaymentMonth))
                             .font(.headline)
                         Spacer()
-                        Text("\(items.count) 笔")
+                        Text(AppLocalization.format("%d 笔", items.count))
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -584,14 +589,13 @@ struct ReportView: View {
     }
 
     private var paymentMonthPicker: some View {
-        Picker("付款月份", selection: $selectedPaymentMonth) {
+        Picker(AppLocalization.string("付款月份"), selection: $selectedPaymentMonth) {
             ForEach(paymentMonthOptions, id: \.self) { month in
-                Text(month.firstDay.date().formatted(.dateTime.year().month(.wide)))
-                    .tag(month)
+                Text(monthGroupTitle(month)).tag(month)
             }
         }
         .fixedSize()
-        .accessibilityLabel("付款明细月份")
+        .accessibilityLabel(AppLocalization.string("付款明细月份"))
     }
 
     private var currencyPicker: some View {
@@ -744,11 +748,12 @@ struct ReportView: View {
     }
 
     private func monthGroupTitle(_ month: CalendarMonth) -> String {
-        month.firstDay.date().formatted(.dateTime.year().month(.wide))
+        AppLocalization.yearMonth(month.firstDay.date())
     }
 
     private var periodDescription: String {
-        displayedYear.map { "\($0) 年 1 月 1 日至 12 月 31 日" } ?? "从第一笔付款至今"
+        displayedYear.map { AppLocalization.format("%d 年 1 月 1 日至 12 月 31 日", $0) }
+            ?? AppLocalization.string("从第一笔付款至今")
     }
 
     private func totalText(_ total: PaymentCurrencyTotal) -> String {
@@ -757,7 +762,9 @@ struct ReportView: View {
 
     private func monthLabel(_ month: Int) -> String {
         guard let date = LocalDate(year: 2000, month: month, day: 1) else { return String(month) }
-        return date.date().formatted(.dateTime.month(.abbreviated))
+        return date.date().formatted(
+            .dateTime.month(.abbreviated).locale(AppLocalization.activeLocale)
+        )
     }
     private func comparisonText(currency: CurrencyCode) -> String {
         let currentAmount = report.currencyAmount
@@ -771,7 +778,7 @@ struct ReportView: View {
         }
         guard let previousAmount = report.previousYearAmount,
               previousAmount != 0 else {
-            return "无上年数据"
+            return AppLocalization.string("无上年数据")
         }
         let percent = NSDecimalNumber(
             decimal: (currentAmount - previousAmount) / previousAmount * 100
@@ -802,9 +809,9 @@ struct ReportView: View {
                     Spacer()
                     Text(Money.display(row.amount, currency: currency, style: currencyDisplayStyle))
                         .monospacedDigit()
-                    Text("\(row.count) 笔")
+                    Text(AppLocalization.format("%d 笔（短）", row.count))
                         .foregroundStyle(.secondary)
-                        .frame(width: 48, alignment: .trailing)
+                        .frame(width: 56, alignment: .trailing)
                 }
                 .font(.callout)
             }
@@ -864,14 +871,14 @@ private struct ReportPaymentDetailsView: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 12) {
-                Label("付款明细", systemImage: "list.bullet.rectangle")
+                Label(AppLocalization.string("付款明细"), systemImage: "list.bullet.rectangle")
                     .font(.title3.weight(.semibold))
                 Spacer()
-                Text("付款月份")
+                Text(AppLocalization.string("付款月份"))
                     .font(.callout)
-                Picker("付款月份", selection: $selectedMonth) {
+                Picker(AppLocalization.string("付款月份"), selection: $selectedMonth) {
                     ForEach(monthOptions, id: \.self) { month in
-                        Text(month.firstDay.date().formatted(.dateTime.year().month(.wide)))
+                        Text(AppLocalization.yearMonth(month.firstDay.date()))
                             .tag(month)
                     }
                 }
@@ -895,7 +902,7 @@ private struct ReportPaymentDetailsView: View {
                         Text(monthTitle)
                             .font(.headline)
                         Spacer()
-                        Text("\(items.count) 笔")
+                        Text(AppLocalization.format("%d 笔", items.count))
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -923,7 +930,7 @@ private struct ReportPaymentDetailsView: View {
 
             Divider()
             HStack {
-                Text("\(items.count) 笔付款")
+                Text(AppLocalization.format("%d 笔付款", items.count))
                     .font(.callout)
                     .foregroundStyle(.secondary)
                 Spacer()
@@ -938,7 +945,7 @@ private struct ReportPaymentDetailsView: View {
     }
 
     private var monthTitle: String {
-        selectedMonth.firstDay.date().formatted(.dateTime.year().month(.wide))
+        AppLocalization.yearMonth(selectedMonth.firstDay.date())
     }
 }
 
@@ -1014,16 +1021,16 @@ private struct ReportPaymentDetailRow: View {
         if let coverageText { values.append(coverageText) }
         if !payment.note.isEmpty { values.append(payment.note) }
         if payment.attachmentCount > 0 {
-            values.append("\(payment.attachmentCount) 张消费截图")
+            values.append(AppLocalization.format("%d 张消费截图", payment.attachmentCount))
         }
         return values.joined(separator: " · ")
     }
 
     private var coverageText: String? {
         switch (payment.periodStart, payment.periodEnd) {
-        case let (start?, end?): "覆盖 \(start.displayText) 至 \(end.displayText)"
-        case let (start?, nil): "覆盖开始 \(start.displayText)"
-        case let (nil, end?): "覆盖至 \(end.displayText)"
+        case let (start?, end?): AppLocalization.format("覆盖 %@ 至 %@", start.displayText, end.displayText)
+        case let (start?, nil): AppLocalization.format("覆盖开始 %@", start.displayText)
+        case let (nil, end?): AppLocalization.format("覆盖至 %@", end.displayText)
         case (nil, nil): nil
         }
     }
@@ -1110,7 +1117,11 @@ private struct ReportCompositionChart: View {
     private func tooltip(_ value: ReportCompositionValue) -> some View {
         VStack(alignment: .leading, spacing: 3) {
             Text(value.label).font(.caption.weight(.semibold))
-            Text("\(Money.display(value.amount, currency: currency, style: currencyDisplayStyle)) · \(value.count) 笔")
+            Text(AppLocalization.format(
+                "%@ · %d 笔",
+                Money.display(value.amount, currency: currency, style: currencyDisplayStyle),
+                value.count
+            ))
                 .font(.caption2)
                 .foregroundStyle(.secondary)
         }
@@ -1206,12 +1217,19 @@ private struct ReportTrendChart: View {
         return VStack(alignment: .leading, spacing: 4) {
             Text(label).font(.caption.weight(.semibold))
             if let currency, let actualPoint {
-                Text("实际 \(Money.display(actualPoint.amount, currency: currency, style: currencyDisplayStyle)) · \(actualPoint.paymentCount) 笔")
+                Text(AppLocalization.format(
+                    "实际 %@ · %d 笔",
+                    Money.display(actualPoint.amount, currency: currency, style: currencyDisplayStyle),
+                    actualPoint.paymentCount
+                ))
                     .font(.caption2)
             }
             if let currency, let projectedPoint, projectedPoint.amount > 0 {
-                Text("预计自动续费 \(Money.display(projectedPoint.amount, currency: currency, style: currencyDisplayStyle)) · \(projectedPoint.paymentCount) 项")
-                    .font(.caption2)
+                Text(AppLocalization.format(
+                    "预计自动续费 %@ · %d 项",
+                    Money.display(projectedPoint.amount, currency: currency, style: currencyDisplayStyle),
+                    projectedPoint.paymentCount
+                ))
                     .foregroundStyle(Color.accentColor)
             }
         }
@@ -1357,8 +1375,8 @@ private struct ReportTreemap: View {
         let share = totalAmount > 0
             ? NSDecimalNumber(decimal: group.amount / totalAmount * 100).doubleValue
             : 0
-        return String(
-            format: "%@ · %@ · %d 项 · %.1f%%",
+        return AppLocalization.format(
+            "%@ · %@ · %d 项 · %.1f%%",
             group.category.title,
             Money.display(group.amount, currency: currency, style: currencyDisplayStyle),
             group.values.count,
@@ -1374,8 +1392,8 @@ private struct ReportTreemap: View {
         let groupShare = groupAmount > 0
             ? NSDecimalNumber(decimal: total.amount / groupAmount * 100).doubleValue
             : 0
-        return String(
-            format: "%@ · %@ · %d 笔 · 占分类 %.1f%% · 占总支出 %.1f%%",
+        return AppLocalization.format(
+            "%@ · %@ · %d 笔 · 占分类 %.1f%% · 占总支出 %.1f%%",
             total.subscriptionName,
             Money.display(total.amount, currency: currency, style: currencyDisplayStyle),
             total.paymentCount,
@@ -1427,7 +1445,12 @@ private struct ReportTrendPoint: Identifiable {
         currency: CurrencyCode,
         style: CurrencyDisplayStyle
     ) -> String {
-        "\(label)，\(Money.display(amount, currency: currency, style: style))，\(paymentCount) 笔"
+        AppLocalization.format(
+            "%@，%@，%d 笔",
+            label,
+            Money.display(amount, currency: currency, style: style),
+            paymentCount
+        )
     }
 }
 
@@ -1494,8 +1517,12 @@ private struct ReportDailyHeatmap: View {
             heatmapLegend
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(model.year) 年每日支出热力图")
-        .accessibilityValue("\(model.actualPaymentDayCount) 个付款日期，币种 \(currency.rawValue)")
+        .accessibilityLabel(AppLocalization.format("%d 年每日支出热力图", model.year))
+        .accessibilityValue(AppLocalization.format(
+            "%d 个付款日期，币种 %@",
+            model.actualPaymentDayCount,
+            currency.rawValue
+        ))
     }
 
     private var palette: GitHubContributionPalette {
@@ -1545,16 +1572,18 @@ private struct HeatmapCanvas: View {
         Canvas { context, _ in
             for label in model.monthLabels {
                 context.draw(
-                    Text(label.date.date().formatted(.dateTime.month(.abbreviated)))
+                    Text(label.date.date().formatted(
+                        .dateTime.month(.abbreviated).locale(AppLocalization.activeLocale)
+                    ))
                         .font(.caption)
                         .foregroundStyle(.secondary),
                     at: CGPoint(x: labelWidth + CGFloat(label.column) * cellSize, y: 8),
                     anchor: .leading
                 )
             }
-            for (row, label) in [(0, "周一"), (2, "周三"), (4, "周五")] {
+            for (row, key) in [(0, "周一"), (2, "周三"), (4, "周五")] {
                 context.draw(
-                    Text(label).font(.caption2).foregroundStyle(.secondary),
+                    Text(AppLocalization.string(key)).font(.caption2).foregroundStyle(.secondary),
                     at: CGPoint(
                         x: 0,
                         y: topHeight + (CGFloat(row) + 0.5) * cellSize
@@ -1646,12 +1675,19 @@ private struct HeatmapHoverOverlay: View {
         VStack(alignment: .leading, spacing: 3) {
             Text(cell.date.displayText).font(.caption.weight(.semibold))
             Text(cell.actualPaymentCount > 0
-                ? "实际 \(Money.display(cell.actualAmount, currency: currency, style: currencyDisplayStyle)) · \(cell.actualPaymentCount) 笔"
-                : "实际无付款")
+                ? AppLocalization.format(
+                    "实际 %@ · %d 笔",
+                    Money.display(cell.actualAmount, currency: currency, style: currencyDisplayStyle),
+                    cell.actualPaymentCount
+                )
+                : AppLocalization.string("实际无付款"))
                 .font(.caption2)
             if cell.forecastCount > 0 {
-                Text("预计自动续费 \(Money.display(cell.forecastAmount, currency: currency, style: currencyDisplayStyle)) · \(cell.forecastCount) 项")
-                    .font(.caption2)
+                Text(AppLocalization.format(
+                    "预计自动续费 %@ · %d 项",
+                    Money.display(cell.forecastAmount, currency: currency, style: currencyDisplayStyle),
+                    cell.forecastCount
+                ))
                     .foregroundStyle(Color.accentColor)
             }
         }
@@ -1668,13 +1704,13 @@ private struct ReportMetric: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
-            Label(title, systemImage: symbol)
+            Label(AppLocalization.string(title), systemImage: symbol)
                 .font(.callout)
                 .foregroundStyle(.secondary)
             Text(value)
                 .font(.system(.title2, design: .rounded, weight: .semibold))
                 .monospacedDigit()
-            Text(detail)
+            Text(AppLocalization.string(detail))
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
@@ -1716,7 +1752,7 @@ private struct ReportCard<Content: View, HeaderAccessory: View>: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .firstTextBaseline, spacing: 12) {
-                Label(title, systemImage: symbol)
+                Label(AppLocalization.string(title), systemImage: symbol)
                     .font(.headline)
                 Spacer(minLength: 12)
                 headerAccessory

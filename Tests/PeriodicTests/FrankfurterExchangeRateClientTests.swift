@@ -13,8 +13,12 @@ struct FrankfurterExchangeRateClientTests {
         )
 
         #expect(catalog.rows.map(\.currencyCode) == ["CNY", "USD"])
-        #expect(catalog.rows.filter { $0.matches("usd") }.map(\.currencyCode) == ["USD"])
-        #expect(catalog.rows.allSatisfy { $0.matches("") })
+        let english = Locale(identifier: "en")
+        let chinese = Locale(identifier: "zh-Hans")
+        #expect(catalog.rows.filter { $0.matches("usd", locale: english) }.map(\.currencyCode) == ["USD"])
+        #expect(catalog.rows.allSatisfy { $0.matches("", locale: english) })
+        #expect(catalog.rows.first { $0.currencyCode == "USD" }?.localizedName(locale: english) == "US Dollar")
+        #expect(catalog.rows.first { $0.currencyCode == "USD" }?.localizedName(locale: chinese).contains("美元") == true)
         #expect(catalog.dateDescription(for: ["CNY", "USD"]) == "2026-09-22–2026-09-23")
     }
 
@@ -50,6 +54,7 @@ struct FrankfurterExchangeRateClientTests {
         let components = try #require(URLComponents(url: requestedURL, resolvingAgainstBaseURL: false))
         #expect(components.path == "/v2/rates")
         #expect(components.queryItems?.first(where: { $0.name == "base" })?.value == "CNY")
+        #expect(Set(components.queryItems?.map(\.name) ?? []) == ["base"])
         #expect(components.queryItems?.contains(where: { $0.name == "quotes" }) == false)
 
         let catalog = try await client.latestCatalog(baseCurrency: .cny, now: now)

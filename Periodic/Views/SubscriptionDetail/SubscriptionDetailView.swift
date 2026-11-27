@@ -330,14 +330,14 @@ struct SubscriptionDetailView: View {
     private var primaryHistoryAction: some View {
         switch selectedSection {
         case .periods:
-            Button("添加周期") { beginPeriodCreation() }
+            Button(AppLocalization.string("添加周期")) { beginPeriodCreation() }
                 .disabled(
                     periodDraft != nil || isSavingPeriod || isDeletingPeriod || isLoading
                 )
         case .sharing:
             EmptyView()
         case .activity:
-            Button("记录消费") {
+            Button(AppLocalization.string("记录消费")) {
                 paymentDraft = SubscriptionPaymentDraft(subscription: currentSubscription)
             }
             .disabled(isDeletingPayment || isLoading)

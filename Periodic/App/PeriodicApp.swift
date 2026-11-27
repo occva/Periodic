@@ -62,5 +62,6 @@ struct PeriodicApp: App {
                 .modifier(CurrencyDisplayModifier())
         }
         .windowResizability(.contentSize)
+        .commandsRemoved()
     }
 }

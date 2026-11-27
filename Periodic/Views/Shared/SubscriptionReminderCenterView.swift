@@ -60,7 +60,7 @@ struct SubscriptionReminderCenterView: View {
 
             HStack {
                 Spacer()
-                Button("关闭", systemImage: "xmark") { dismiss() }
+                Button(AppLocalization.string("关闭"), systemImage: "xmark") { dismiss() }
                     .keyboardShortcut(.cancelAction)
                     .buttonStyle(.glass)
             }
@@ -77,9 +77,9 @@ struct SubscriptionReminderCenterView: View {
             titleVisibility: .visible,
             presenting: renewalActionPreview
         ) { preview in
-            Button("按当前周期续费") { confirmCurrentTerms(preview) }
-            Button("自定义续费…") { renewalEditorPreview = preview }
-            Button("取消", role: .cancel) {}
+            Button(AppLocalization.string("按当前周期续费")) { confirmCurrentTerms(preview) }
+            Button(AppLocalization.string("自定义续费…")) { renewalEditorPreview = preview }
+            Button(AppLocalization.string("取消"), role: .cancel) {}
         } message: { preview in
             Text(currentTermsDescription(preview))
         }
@@ -92,10 +92,10 @@ struct SubscriptionReminderCenterView: View {
             titleVisibility: .visible,
             presenting: nonRenewalPreview
         ) { preview in
-            Button("标记未续费", role: .destructive) { markAsNotRenewed(preview) }
-            Button("取消", role: .cancel) {}
+            Button(AppLocalization.string("标记未续费"), role: .destructive) { markAsNotRenewed(preview) }
+            Button(AppLocalization.string("取消"), role: .cancel) {}
         } message: { _ in
-            Text("将关闭服务商自动续费并保留当前到期状态，不会新增周期记录。")
+            Text(AppLocalization.string("将关闭服务商自动续费并保留当前到期状态，不会新增周期记录。"))
         }
         .sheet(item: $renewalEditorPreview) { preview in
             SubscriptionRenewalEditorView(
@@ -107,9 +107,9 @@ struct SubscriptionReminderCenterView: View {
     }
 
     private var scopePicker: some View {
-        Picker("提醒范围", selection: $scope) {
+        Picker(AppLocalization.string("提醒范围"), selection: $scope) {
             ForEach(SubscriptionReminderScope.allCases) { option in
-                Text("\(option.title)  \(itemCount(for: option))")
+                Text(AppLocalization.format("%@ %d", option.title, itemCount(for: option)))
                     .tag(option)
             }
         }
@@ -213,20 +213,20 @@ struct SubscriptionReminderCenterView: View {
 
             HStack(spacing: 8) {
                 if allowsConfirmation {
-                    Button("未续费") {
+                    Button(AppLocalization.string("未续费")) {
                         nonRenewalPreview = loadPreview(for: item.id)
                     }
                     .buttonStyle(.glass)
                     .disabled(confirmingSubscriptionID != nil)
 
-                    Button("已续费") {
+                    Button(AppLocalization.string("已续费")) {
                         renewalActionPreview = loadPreview(for: item.id)
                     }
                     .buttonStyle(.glassProminent)
                     .disabled(confirmingSubscriptionID != nil)
                 }
 
-                Button("查看详情") {
+                Button(AppLocalization.string("查看详情")) {
                     onDetails(item.id)
                 }
             }
@@ -242,17 +242,11 @@ struct SubscriptionReminderCenterView: View {
         }
         return switch remainingDays {
         case ..<0:
-            String(
-                format: AppLocalization.string("已逾期 %d 天"),
-                abs(remainingDays)
-            )
+            AppLocalization.format("已逾期 %d 天", abs(remainingDays))
         case 0:
             AppLocalization.string("今天到期")
         default:
-            String(
-                format: AppLocalization.string("%d 天后到期"),
-                remainingDays
-            )
+            AppLocalization.format("%d 天后到期", remainingDays)
         }
     }
 
@@ -260,7 +254,7 @@ struct SubscriptionReminderCenterView: View {
         guard let preview = previewRenewal(id) else {
             error = PresentedError(
                 SubscriptionReminderError.previewUnavailable,
-                title: "无法处理续费"
+                title: AppLocalization.string("无法处理续费")
             )
             return nil
         }
@@ -272,8 +266,8 @@ struct SubscriptionReminderCenterView: View {
     }
 
     private func currentTermsDescription(_ preview: SubscriptionRenewalPreview) -> String {
-        String(
-            format: AppLocalization.string("当前方案为 %@，%@。"),
+        AppLocalization.format(
+            "当前方案为 %@，%@。",
             cycleTitle(preview.cycleMonths),
             preview.money.displayText(style: currencyDisplayStyle)
         )
@@ -297,7 +291,7 @@ struct SubscriptionReminderCenterView: View {
                 try await confirmRenewal(request)
                 confirmingSubscriptionID = nil
             } catch {
-                self.error = PresentedError(error, title: "无法确认续费")
+                self.error = PresentedError(error, title: AppLocalization.string("无法确认续费"))
                 confirmingSubscriptionID = nil
             }
         }
@@ -316,7 +310,7 @@ struct SubscriptionReminderCenterView: View {
                 try await markNotRenewed(request)
                 confirmingSubscriptionID = nil
             } catch {
-                self.error = PresentedError(error, title: "无法标记未续费")
+                self.error = PresentedError(error, title: AppLocalization.string("无法标记未续费"))
                 confirmingSubscriptionID = nil
             }
         }
@@ -327,6 +321,6 @@ private enum SubscriptionReminderError: LocalizedError {
     case previewUnavailable
 
     var errorDescription: String? {
-        "订阅状态已变化，请关闭列表后重试。"
+        AppLocalization.string("订阅状态已变化，请关闭列表后重试。")
     }
 }

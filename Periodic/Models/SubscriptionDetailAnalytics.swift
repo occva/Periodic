@@ -50,9 +50,13 @@ struct SubscriptionDetailAnalytics: Sendable {
         if months >= 12 {
             let years = months / 12
             let remainder = months % 12
-            return remainder == 0 ? "\(years) 年" : "\(years) 年 \(remainder) 个月"
+            return remainder == 0
+                ? AppLocalization.format("%d 年", years)
+                : AppLocalization.format("%d 年 %d 个月", years, remainder)
         }
-        return months == 0 ? "不足 1 个月" : "\(months) 个月"
+        return months == 0
+            ? AppLocalization.string("不足 1 个月")
+            : AppLocalization.format("%d 个月", months)
     }
 
     var nextDate: LocalDate? {

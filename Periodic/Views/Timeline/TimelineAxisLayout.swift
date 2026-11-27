@@ -133,16 +133,20 @@ struct TimelineAxisLayout {
     }
 
     func majorLabel(for date: LocalDate) -> String {
-        let parts = date.displayText.split(separator: "/")
-        guard parts.count == 3 else { return date.displayText }
         switch range {
         case .oneMonth, .threeMonths, .sixMonths, .oneYear:
-            if date == majorTicks.first || parts[1] == "01" {
-                return "\(parts[0])年\(Int(parts[1]) ?? 1)月"
+            if date == majorTicks.first || date.month == 1 {
+                return date.date().formatted(
+                    .dateTime.year().month(.abbreviated).locale(AppLocalization.activeLocale)
+                )
             }
-            return "\(Int(parts[1]) ?? 1)月"
+            return date.date().formatted(
+                .dateTime.month(.abbreviated).locale(AppLocalization.activeLocale)
+            )
         case .threeYears, .fiveYears:
-            return "\(parts[0])年"
+            return date.date().formatted(
+                .dateTime.year().locale(AppLocalization.activeLocale)
+            )
         }
     }
 

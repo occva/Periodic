@@ -19,29 +19,29 @@ struct GeneralSettingsView: View {
 
     var body: some View {
         Form {
-            Section("显示") {
-                Picker("外观", selection: $appearance) {
+            Section(AppLocalization.string("显示")) {
+                Picker(AppLocalization.string("外观"), selection: $appearance) {
                     ForEach(AppAppearance.allCases) { option in
-                        Text(option.title).tag(option)
+                        Text(AppLocalization.string(option.title)).tag(option)
                     }
                 }
                 .accessibilityIdentifier("appearance-picker")
 
-                Picker("默认时间轴范围", selection: $defaultTimelineRange) {
+                Picker(AppLocalization.string("默认时间轴范围"), selection: $defaultTimelineRange) {
                     ForEach(TimelineRange.allCases) { range in
-                        Text(range.title).tag(range.rawValue)
+                        Text(AppLocalization.string(range.title)).tag(range.rawValue)
                     }
                 }
             }
 
-            Section("语言与地区") {
-                Picker("语言", selection: $language) {
+            Section(AppLocalization.string("语言与地区")) {
+                Picker(AppLocalization.string("语言"), selection: $language) {
                     ForEach(AppLanguage.allCases) { option in
-                        Text(option.title).tag(option)
+                        Text(AppLocalization.string(option.title)).tag(option)
                     }
                 }
 
-                Picker("默认货币", selection: $defaultCurrency) {
+                Picker(AppLocalization.string("默认货币"), selection: $defaultCurrency) {
                     ForEach(CurrencyPreferences.availableCurrencies(
                         from: selectedCurrenciesRaw,
                         including: defaultCurrency
@@ -50,30 +50,30 @@ struct GeneralSettingsView: View {
                     }
                 }
 
-                Toggle("使用货币符号", isOn: $usesCurrencySymbols)
+                Toggle(AppLocalization.string("使用货币符号"), isOn: $usesCurrencySymbols)
                     .toggleStyle(.switch)
                     .accessibilityIdentifier("currency-symbol-toggle")
             }
 
-            Section("菜单栏") {
-                Toggle("在菜单栏显示 Periodic", isOn: $menuBarEnabled)
+            Section(AppLocalization.string("菜单栏")) {
+                Toggle(AppLocalization.string("在菜单栏显示 Periodic"), isOn: $menuBarEnabled)
                     .toggleStyle(.switch)
                     .accessibilityIdentifier("menu-bar-enabled-toggle")
 
-                Picker("默认临期范围", selection: $menuBarDueHorizon) {
+                Picker(AppLocalization.string("默认临期范围"), selection: $menuBarDueHorizon) {
                     ForEach(DueHorizon.allCases) { horizon in
-                        Text(horizon.title).tag(horizon.rawValue)
+                        Text(AppLocalization.string(horizon.title)).tag(horizon.rawValue)
                     }
                 }
                 .disabled(!menuBarEnabled)
 
-                Toggle("显示预估金额", isOn: $menuBarShowsForecasts)
+                Toggle(AppLocalization.string("显示预估金额"), isOn: $menuBarShowsForecasts)
                     .toggleStyle(.switch)
                     .disabled(!menuBarEnabled)
             }
 
-            Section("系统通知") {
-                LabeledContent("权限与状态") {
+            Section(AppLocalization.string("系统通知")) {
+                LabeledContent(AppLocalization.string("权限与状态")) {
                     Label(notificationStatusTitle, systemImage: notificationStatusSymbol)
                         .foregroundStyle(notificationStatusColor)
                 }
@@ -84,12 +84,12 @@ struct GeneralSettingsView: View {
 
                 HStack {
                     if services.subscriptionNotifications.status == .authorizationRequired {
-                        Button("允许通知") { requestNotificationAuthorization() }
+                        Button(AppLocalization.string("允许通知")) { requestNotificationAuthorization() }
                             .disabled(isUpdatingNotifications)
                     }
-                    Button("重新安排") { reconcileNotifications() }
+                    Button(AppLocalization.string("重新安排")) { reconcileNotifications() }
                         .disabled(isUpdatingNotifications)
-                    Button("打开系统通知设置") { openSystemNotificationSettings() }
+                    Button(AppLocalization.string("打开系统通知设置")) { openSystemNotificationSettings() }
                 }
             }
         }
@@ -146,17 +146,14 @@ struct GeneralSettingsView: View {
             return AppLocalization.string("订阅提醒已保存；允许系统通知后才会安排发送。")
         case let .ready(scheduledCount, deferredCount, failedCount):
             if deferredCount > 0 || failedCount > 0 {
-                return String(
-                    format: AppLocalization.string("已安排 %d 项，%d 项延后，%d 项失败。"),
+                return AppLocalization.format(
+                    "已安排 %d 项，%d 项延后，%d 项失败。",
                     scheduledCount,
                     deferredCount,
                     failedCount
                 )
             } else if scheduledCount > 0 {
-                return String(
-                    format: AppLocalization.string("已安排 %d 项到期提醒。"),
-                    scheduledCount
-                )
+                return AppLocalization.format("已安排 %d 项到期提醒。", scheduledCount)
             } else {
                 return AppLocalization.string("今日提醒已处理；订阅日期或提醒设置变化后会自动重新核对。")
             }
@@ -176,7 +173,7 @@ struct GeneralSettingsView: View {
             do {
                 try await services.reconcileSubscriptionNotifications()
             } catch {
-                self.error = PresentedError(error, title: "无法更新订阅提醒")
+                self.error = PresentedError(error, title: AppLocalization.string("无法更新订阅提醒"))
             }
         }
     }
@@ -188,7 +185,7 @@ struct GeneralSettingsView: View {
             do {
                 try await services.requestSubscriptionNotificationAuthorization()
             } catch {
-                self.error = PresentedError(error, title: "无法请求通知权限")
+                self.error = PresentedError(error, title: AppLocalization.string("无法请求通知权限"))
             }
         }
     }

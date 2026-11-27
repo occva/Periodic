@@ -63,12 +63,12 @@ struct SubscriptionPeriodHistoryView: View {
 
     private var historyTable: some View {
         Table(rows) {
-            TableColumn("订阅次数") { row in
+            TableColumn(AppLocalization.string("订阅次数")) { row in
                 editableText("\(row.sequence)", row: row)
             }
             .width(min: 50, ideal: 60)
 
-            TableColumn("周期") { row in
+            TableColumn(AppLocalization.string("周期")) { row in
                 if isEditing(row) {
                     Picker("周期", selection: draftBinding(\.kind, fallback: .monthly)) {
                         ForEach(SubscriptionPeriodKind.allCases) { kind in
@@ -90,7 +90,7 @@ struct SubscriptionPeriodHistoryView: View {
             }
             .width(min: 80, ideal: 100)
 
-            TableColumn("开始时间") { row in
+            TableColumn(AppLocalization.string("开始时间")) { row in
                 if isEditing(row) {
                     DatePicker(
                         "开始时间",
@@ -105,7 +105,7 @@ struct SubscriptionPeriodHistoryView: View {
             }
             .width(min: 120, ideal: 145)
 
-            TableColumn("结束时间") { row in
+            TableColumn(AppLocalization.string("结束时间")) { row in
                 if isEditing(row) {
                     DatePicker(
                         "结束时间",
@@ -115,12 +115,12 @@ struct SubscriptionPeriodHistoryView: View {
                     .labelsHidden()
                     .controlSize(.small)
                 } else {
-                    editableText(row.period?.end?.displayText ?? "永久有效", row: row)
+                    editableText(row.period?.end?.displayText ?? AppLocalization.string("永久有效"), row: row)
                 }
             }
             .width(min: 120, ideal: 145)
 
-            TableColumn("本期价格") { row in
+            TableColumn(AppLocalization.string("本期价格")) { row in
                 if isEditing(row) {
                     moneyEditor
                 } else {
@@ -133,7 +133,7 @@ struct SubscriptionPeriodHistoryView: View {
             }
             .width(min: 140, ideal: 170)
 
-            TableColumn("操作") { row in
+            TableColumn(AppLocalization.string("操作")) { row in
                 actions(for: row)
             }
             .width(min: 110, ideal: 120)
@@ -142,12 +142,12 @@ struct SubscriptionPeriodHistoryView: View {
 
     private var moneyEditor: some View {
         HStack(spacing: 6) {
-            TextField("金额", text: draftBinding(\.amountText, fallback: ""))
+            TextField(AppLocalization.string("金额"), text: draftBinding(\.amountText, fallback: ""))
                 .labelsHidden()
                 .multilineTextAlignment(.trailing)
                 .monospacedDigit()
 
-            Picker("币种", selection: draftBinding(\.currency, fallback: .cny)) {
+            Picker(AppLocalization.string("币种"), selection: draftBinding(\.currency, fallback: .cny)) {
                 ForEach(CurrencyPreferences.availableCurrencies(
                     from: selectedCurrenciesRaw,
                     including: draft?.currency
@@ -176,30 +176,30 @@ struct SubscriptionPeriodHistoryView: View {
     private func actions(for row: SubscriptionPeriodRow) -> some View {
         if isEditing(row) {
             HStack(spacing: 6) {
-                Button("保存", action: onSave)
+                Button(AppLocalization.string("保存"), action: onSave)
                 .buttonStyle(.borderless)
                 .keyboardShortcut(.return, modifiers: .command)
                 .disabled(isSaving)
-                .help("保存修改")
+                .help(AppLocalization.string("保存修改"))
 
-                Button("取消", action: onCancel)
+                Button(AppLocalization.string("取消"), action: onCancel)
                 .buttonStyle(.borderless)
                 .disabled(isSaving)
-                .help("取消修改")
+                .help(AppLocalization.string("取消修改"))
             }
         } else if let period = row.period {
             HStack(spacing: 8) {
-                Button("编辑") {
+                Button(AppLocalization.string("编辑")) {
                     onEdit(period)
                 }
                 .buttonStyle(.borderless)
-                .help("编辑周期记录")
+                .help(AppLocalization.string("编辑周期记录"))
 
-                Button("删除", role: .destructive) {
+                Button(AppLocalization.string("删除"), role: .destructive) {
                     onDelete(period)
                 }
                 .buttonStyle(.borderless)
-                .help("删除周期记录")
+                .help(AppLocalization.string("删除周期记录"))
             }
             .disabled(draft != nil || isDeleting)
         }

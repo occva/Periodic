@@ -1,16 +1,17 @@
 import SwiftUI
 
 struct SettingsView: View {
+    @AppStorage(PreferenceKey.language) private var language = AppLanguage.system
     var body: some View {
         TabView {
             GeneralSettingsView()
-                .tabItem { Label("通用", systemImage: "gearshape") }
+                .tabItem { Label(AppLocalization.string("通用"), systemImage: "gearshape") }
 
             ExchangeRateSettingsView()
-                .tabItem { Label("汇率", systemImage: "arrow.left.arrow.right") }
+                .tabItem { Label(AppLocalization.string("汇率"), systemImage: "arrow.left.arrow.right") }
 
             DataSettingsView()
-                .tabItem { Label("数据", systemImage: "externaldrive") }
+                .tabItem { Label(AppLocalization.string("数据"), systemImage: "externaldrive") }
 
             MCPSettingsView()
                 .tabItem { Label("MCP", systemImage: "network") }
@@ -24,6 +25,7 @@ struct SettingsView: View {
                     }
                 }
         }
+        .id(language)
         .frame(width: 640, height: 560)
         .onAppear {
             AppLog.lifecycle.info("Settings window appeared")

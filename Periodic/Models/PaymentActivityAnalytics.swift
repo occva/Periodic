@@ -647,7 +647,9 @@ struct CalendarMonth: Hashable, Sendable {
     }
 
     var title: String {
-        firstDay.date().formatted(.dateTime.year().month(.wide))
+        firstDay.date().formatted(
+            .dateTime.year().month(.wide).locale(AppLocalization.activeLocale)
+        )
     }
 
     func addingMonths(_ value: Int) -> CalendarMonth? {
