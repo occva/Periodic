@@ -20,9 +20,65 @@ private enum PaymentTimelineCoordinateSpace {
     static let name = "payment-event-timeline"
 }
 
-struct PaymentEventTimelineView: View {
-    let snapshot: PaymentActivitySnapshot
+private struct PaymentTimelineLayoutRequest: Hashable {
+    let snapshotRevision: Int
     let subscriptionIDs: Set<UUID>
+    let referenceDate: LocalDate
+}
+
+struct PaymentEventTimelineView: View {
+    let feature: PaymentActivityFeature
+    let subscriptionIDs: Set<UUID>
+    let referenceDate: LocalDate
+    let containerHeight: CGFloat
+    let onDetails: (UUID) -> Void
+
+    @State private var layout: PaymentEventTimelineLayout?
+
+    var body: some View {
+        Group {
+            if let layout {
+                if layout.events.isEmpty {
+                    ContentUnavailableView(
+                        AppLocalization.string("暂无付款时间线事件"),
+                        systemImage: "creditcard"
+                    )
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    PaymentEventTimelineTrack(
+                        layout: layout,
+                        referenceDate: referenceDate,
+                        containerHeight: containerHeight,
+                        onDetails: onDetails
+                    )
+                }
+            } else {
+                ProgressView(AppLocalization.string("正在生成付款时间轴…"))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .task(id: layoutRequest) {
+            layout = nil
+            let nextLayout = await feature.timelineLayout(
+                subscriptionIDs: subscriptionIDs,
+                referenceDate: referenceDate
+            )
+            guard !Task.isCancelled else { return }
+            layout = nextLayout
+        }
+    }
+
+    private var layoutRequest: PaymentTimelineLayoutRequest {
+        PaymentTimelineLayoutRequest(
+            snapshotRevision: feature.snapshotRevision,
+            subscriptionIDs: subscriptionIDs,
+            referenceDate: referenceDate
+        )
+    }
+}
+
+private struct PaymentEventTimelineTrack: View {
+    let layout: PaymentEventTimelineLayout
     let referenceDate: LocalDate
     let containerHeight: CGFloat
     let onDetails: (UUID) -> Void
@@ -31,67 +87,51 @@ struct PaymentEventTimelineView: View {
     @State private var hoveredEventFrame: CGRect?
 
     var body: some View {
-        let layout = PaymentEventTimelineLayout(
-            events: snapshot.timelineEvents(subscriptionIDs: subscriptionIDs),
-            referenceDate: referenceDate
-        )
-        let placementsByDate = layout.placements()
-        let placementsByID = Dictionary(
-            uniqueKeysWithValues: placementsByDate.values
-                .flatMap { $0 }
-                .map { ($0.id, $0) }
-        )
-
-        if layout.events.isEmpty {
-            ContentUnavailableView(
-                AppLocalization.string("暂无付款时间线事件"),
-                systemImage: "creditcard"
-            )
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else {
-            let geometry = PaymentTimelineTrackGeometry(containerHeight: containerHeight)
-
-            ScrollViewReader { proxy in
-                ScrollView(.horizontal) {
-                    LazyHStack(spacing: 0) {
-                        ForEach(layout.dates, id: \.dayNumber) { date in
-                            let columnWidth = layout.columnWidth(for: date)
-                            let placements = placementsByDate[date] ?? []
-                            dayColumn(
-                                date,
-                                placements: placements,
-                                geometry: geometry,
-                                columnWidth: columnWidth
-                            )
-                            .frame(
-                                width: columnWidth,
-                                height: geometry.containerHeight,
-                                alignment: .topLeading
-                            )
-                            .id(date.dayNumber)
-                            .zIndex(placements.contains { $0.id == hoveredEventID } ? 1_000 : 0)
-                        }
-                    }
-                    .scrollTargetLayout()
-                    .padding(.horizontal, 24)
-                }
-                .scrollIndicators(.hidden)
-                .contentMargins(.horizontal, 0, for: .scrollContent)
-                .task {
-                    await centerToday(using: proxy)
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .coordinateSpace(name: PaymentTimelineCoordinateSpace.name)
-            .overlay(alignment: .topLeading) {
-                hoverCardOverlay(
-                    iconFrame: hoveredEventFrame,
-                    placementsByID: placementsByID
-                )
-            }
-            .accessibilityElement(children: .contain)
-            .accessibilityIdentifier("payment-event-timeline")
+        let geometry = PaymentTimelineTrackGeometry(containerHeight: containerHeight)
+        let hoveredDate = hoveredEventID.flatMap {
+            layout.placementsByID[$0]?.event.date
         }
+
+        ScrollViewReader { proxy in
+            ScrollView(.horizontal) {
+                LazyHStack(spacing: 0) {
+                    ForEach(layout.dates, id: \.dayNumber) { date in
+                        let columnWidth = layout.columnWidth(for: date)
+                        let placements = layout.placementsByDate[date] ?? []
+                        dayColumn(
+                            date,
+                            placements: placements,
+                            geometry: geometry,
+                            columnWidth: columnWidth
+                        )
+                        .frame(
+                            width: columnWidth,
+                            height: geometry.containerHeight,
+                            alignment: .topLeading
+                        )
+                        .id(date.dayNumber)
+                        .zIndex(date == hoveredDate ? 1_000 : 0)
+                    }
+                }
+                .scrollTargetLayout()
+                .padding(.horizontal, 24)
+            }
+            .scrollIndicators(.hidden)
+            .contentMargins(.horizontal, 0, for: .scrollContent)
+            .task {
+                await centerToday(using: proxy)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .coordinateSpace(name: PaymentTimelineCoordinateSpace.name)
+        .overlay(alignment: .topLeading) {
+            hoverCardOverlay(
+                iconFrame: hoveredEventFrame,
+                placementsByID: layout.placementsByID
+            )
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("payment-event-timeline")
     }
 
     private func dayColumn(
@@ -243,16 +283,18 @@ struct PaymentEventTimelineView: View {
         return PaymentTimelineEventButton(
             placement: placement,
             isPast: placement.event.date < referenceDate,
-            baseZIndex: 3 + Double(placement.level),
             isHovered: hoveredEventID == placement.id,
-            onHoverChange: { isHovered, iconFrame in
+            onHoverChange: { isHovered in
                 if isHovered {
                     hoveredEventID = placement.id
-                    hoveredEventFrame = iconFrame
                 } else if hoveredEventID == placement.id {
                     hoveredEventID = nil
                     hoveredEventFrame = nil
                 }
+            },
+            onFrameChange: { iconFrame in
+                guard hoveredEventID == placement.id else { return }
+                hoveredEventFrame = iconFrame
             },
             onDetails: onDetails
         )
@@ -266,6 +308,11 @@ struct PaymentEventTimelineView: View {
                 for: placement,
                 maximumLevel: maximumLevel
             )
+        )
+        .zIndex(
+            hoveredEventID == placement.id
+                ? 1_000
+                : 3 + Double(placement.level)
         )
     }
 
@@ -328,15 +375,26 @@ struct PaymentEventTimelineView: View {
 private struct PaymentTimelineEventButton: View {
     let placement: PaymentTimelinePlacement
     let isPast: Bool
-    let baseZIndex: Double
     let isHovered: Bool
-    let onHoverChange: (Bool, CGRect) -> Void
+    let onHoverChange: (Bool) -> Void
+    let onFrameChange: (CGRect) -> Void
     let onDetails: (UUID) -> Void
 
     @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
-    @State private var frameInTimeline: CGRect = .zero
 
     var body: some View {
+        buttonContent
+            .onGeometryChange(for: CGRect?.self) { geometry in
+                isHovered
+                    ? geometry.frame(in: .named(PaymentTimelineCoordinateSpace.name))
+                    : nil
+            } action: { iconFrame in
+                guard let iconFrame else { return }
+                onFrameChange(iconFrame)
+            }
+    }
+
+    private var buttonContent: some View {
         ZStack(alignment: .topLeading) {
             Button {
                 onDetails(placement.event.subscriptionID)
@@ -364,7 +422,7 @@ private struct PaymentTimelineEventButton: View {
                 radius: isHovered ? 8 : 0,
                 y: isHovered ? 4 : 0
             )
-            .onHover { onHoverChange($0, frameInTimeline) }
+            .onHover(perform: onHoverChange)
             .accessibilityLabel(placement.event.subscriptionName)
             .accessibilityValue(accessibilityValue)
             .accessibilityHint(AppLocalization.string("打开订阅详情"))
@@ -374,16 +432,12 @@ private struct PaymentTimelineEventButton: View {
             height: PaymentEventTimelineLayout.iconWidth,
             alignment: .topLeading
         )
-        .zIndex(isHovered ? 1_000 : baseZIndex)
         .animation(
             accessibilityReduceMotion
                 ? nil
                 : .spring(duration: 0.28, bounce: 0.24),
             value: isHovered
         )
-        .onGeometryChange(for: CGRect.self) { geometry in
-            geometry.frame(in: .named(PaymentTimelineCoordinateSpace.name))
-        } action: { frameInTimeline = $0 }
     }
 
     private var accessibilityValue: String {

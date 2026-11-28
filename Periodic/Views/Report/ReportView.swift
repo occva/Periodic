@@ -5,7 +5,6 @@ struct ReportView: View {
     @Bindable var session: WindowSession
     @Environment(AppServices.self) private var services
     @Environment(\.currencyDisplayStyle) private var currencyDisplayStyle
-    @State private var feature = PaymentActivityFeature()
     @State private var selectedYear: Int?
     @State private var chartCurrency: CurrencyCode?
     @State private var selectedPaymentMonth: CalendarMonth
@@ -15,20 +14,32 @@ struct ReportView: View {
     @State private var isPresentingPaymentDetails = false
     @State private var reportGeneration = 0
     @State private var isBuildingReport = false
+    @State private var hasBuiltReport: Bool
 
     init(session: WindowSession) {
         self.session = session
-        _selectedYear = State(initialValue: session.referenceDate.year)
+        let year = session.referenceDate.year
+        let cachedReport = session.paymentActivity.cachedReport(
+            year: year,
+            preferredCurrency: nil
+        )
+        _selectedYear = State(initialValue: year)
+        _chartCurrency = State(initialValue: cachedReport?.currency)
         _selectedPaymentMonth = State(initialValue: CalendarMonth(containing: session.referenceDate))
-        _displayedYear = State(initialValue: session.referenceDate.year)
+        _report = State(initialValue: cachedReport ?? .empty)
+        _displayedYear = State(initialValue: year)
+        _paymentMonthGroups = State(initialValue: cachedReport?.monthGroups ?? [])
+        _hasBuiltReport = State(initialValue: cachedReport != nil)
+    }
+
+    private var feature: PaymentActivityFeature { session.paymentActivity }
+    private var paymentActivityLoadRequest: PaymentActivityLoadRequest {
+        feature.loadRequest(using: services, referenceDate: session.referenceDate)
     }
 
     var body: some View {
         Group {
-            if feature.isLoading, !feature.hasLoaded {
-                ProgressView("正在生成报告…")
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if let error = feature.error, !feature.hasLoaded {
+            if let error = feature.error, !feature.hasLoaded {
                 ContentUnavailableView {
                     Label(error.title, systemImage: "exclamationmark.triangle")
                 } description: {
@@ -36,6 +47,9 @@ struct ReportView: View {
                 } actions: {
                     Button("重试") { reload() }
                 }
+            } else if !hasBuiltReport {
+                ProgressView("正在生成报告…")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ScrollView {
                         LazyVStack(alignment: .leading, spacing: 16) {
@@ -98,8 +112,13 @@ struct ReportView: View {
             }
         }
         .toolbar { toolbarContent }
-        .task(id: services.subscriptionDataVersion) {
-            await feature.load(using: services)
+        .task(id: paymentActivityLoadRequest) {
+            await feature.load(using: services, request: paymentActivityLoadRequest)
+            guard feature.hasLoaded else { return }
+            if hasBuiltReport,
+               feature.cachedReport(year: selectedYear, preferredCurrency: nil) != nil {
+                return
+            }
             await rebuildReport(preferredCurrency: chartCurrency)
         }
         .onChange(of: selectedYear) { _, _ in
@@ -217,36 +236,33 @@ struct ReportView: View {
     }
 
     private var insightCard: some View {
-        ReportCard(title: "支出洞察", symbol: "sparkles") {
+        ReportCard(
+            title: "支出洞察",
+            symbol: "sparkles",
+            minimumHeight: nil,
+            expandsVertically: false
+        ) {
             if let chartCurrency {
-                LazyVGrid(
-                    columns: [GridItem(.adaptive(minimum: 190), spacing: 12)],
-                    spacing: 12
-                ) {
-                    insightMetric(
-                        title: displayedYear == nil ? "单笔平均" : "较上年",
-                        value: comparisonText(currency: chartCurrency),
-                        detail: displayedYear == nil ? "所选币种全部付款" : "同币种全年实付",
-                        symbol: "arrow.up.right"
-                    )
-                    insightMetric(
-                        title: "支出最高期间",
-                        value: peakPeriodText(currency: chartCurrency),
-                        detail: "按当前报告粒度",
-                        symbol: "chart.bar.fill"
-                    )
-                    insightMetric(
-                        title: "最高订阅",
-                        value: topSubscriptionText(currency: chartCurrency),
-                        detail: "按所选期间累计",
-                        symbol: "crown"
-                    )
-                    insightMetric(
-                        title: "有付款日期",
-                        value: String(report.uniquePaymentDayCount),
-                        detail: AppLocalization.format("共 %d 笔付款", report.items.count),
-                        symbol: "calendar.badge.checkmark"
-                    )
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 12) {
+                        insightMetrics(currency: chartCurrency)
+                    }
+                    .frame(minWidth: 796, maxWidth: .infinity)
+
+                    LazyVGrid(
+                        columns: Array(
+                            repeating: GridItem(.flexible(minimum: 190), spacing: 12),
+                            count: 2
+                        ),
+                        spacing: 12
+                    ) {
+                        insightMetrics(currency: chartCurrency)
+                    }
+                    .frame(minWidth: 392)
+
+                    VStack(spacing: 12) {
+                        insightMetrics(currency: chartCurrency)
+                    }
                 }
             } else {
                 ContentUnavailableView("暂无洞察数据", systemImage: "sparkles")
@@ -274,6 +290,34 @@ struct ReportView: View {
         }
     }
 
+    @ViewBuilder
+    private func insightMetrics(currency: CurrencyCode) -> some View {
+        insightMetric(
+            title: displayedYear == nil ? "单笔平均" : "较上年",
+            value: comparisonText(currency: currency),
+            detail: displayedYear == nil ? "所选币种全部付款" : "同币种全年实付",
+            symbol: "arrow.up.right"
+        )
+        insightMetric(
+            title: "支出最高期间",
+            value: peakPeriodText(currency: currency),
+            detail: "按当前报告粒度",
+            symbol: "chart.bar.fill"
+        )
+        insightMetric(
+            title: "最高订阅",
+            value: topSubscriptionText(currency: currency),
+            detail: "按所选期间累计",
+            symbol: "crown"
+        )
+        insightMetric(
+            title: "有付款日期",
+            value: String(report.uniquePaymentDayCount),
+            detail: AppLocalization.format("共 %d 笔付款", report.items.count),
+            symbol: "calendar.badge.checkmark"
+        )
+    }
+
     private func insightMetric(
         title: String,
         value: String,
@@ -292,8 +336,13 @@ struct ReportView: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(12)
+        .frame(
+            minWidth: 190,
+            maxWidth: .infinity,
+            minHeight: 86,
+            alignment: .topLeading
+        )
+        .padding(14)
         .background(.quaternary.opacity(0.55), in: .rect(cornerRadius: 12))
     }
 
@@ -832,26 +881,32 @@ struct ReportView: View {
     private func rebuildReport(preferredCurrency: CurrencyCode?) async {
         reportGeneration &+= 1
         let currentGeneration = reportGeneration
-        let snapshot = feature.snapshot
         let year = selectedYear
         isBuildingReport = true
         defer {
             if currentGeneration == reportGeneration { isBuildingReport = false }
         }
-        let next = await Task.detached(priority: .userInitiated) {
-            snapshot.report(year: year, preferredCurrency: preferredCurrency)
-        }.value
+        let next = await feature.report(
+            year: year,
+            preferredCurrency: preferredCurrency
+        )
         guard !Task.isCancelled, currentGeneration == reportGeneration else { return }
         report = next
         paymentMonthGroups = next.monthGroups
         displayedYear = year
         chartCurrency = next.currency
         selectedPaymentMonth = defaultPaymentMonth(for: year)
+        hasBuiltReport = true
     }
 
     private func reload() {
         Task {
-            await feature.load(using: services)
+            await feature.load(
+                using: services,
+                request: paymentActivityLoadRequest,
+                force: true
+            )
+            guard feature.hasLoaded else { return }
             await rebuildReport(preferredCurrency: chartCurrency)
         }
     }
@@ -1725,14 +1780,20 @@ private struct ReportCard<Content: View, HeaderAccessory: View>: View {
     let symbol: String
     let headerAccessory: HeaderAccessory
     let content: Content
+    let minimumHeight: CGFloat?
+    let expandsVertically: Bool
 
     init(
         title: String,
         symbol: String,
+        minimumHeight: CGFloat? = 190,
+        expandsVertically: Bool = true,
         @ViewBuilder content: () -> Content
     ) where HeaderAccessory == EmptyView {
         self.title = title
         self.symbol = symbol
+        self.minimumHeight = minimumHeight
+        self.expandsVertically = expandsVertically
         headerAccessory = EmptyView()
         self.content = content()
     }
@@ -1740,11 +1801,15 @@ private struct ReportCard<Content: View, HeaderAccessory: View>: View {
     init(
         title: String,
         symbol: String,
+        minimumHeight: CGFloat? = 190,
+        expandsVertically: Bool = true,
         @ViewBuilder headerAccessory: () -> HeaderAccessory,
         @ViewBuilder content: () -> Content
     ) {
         self.title = title
         self.symbol = symbol
+        self.minimumHeight = minimumHeight
+        self.expandsVertically = expandsVertically
         self.headerAccessory = headerAccessory()
         self.content = content()
     }
@@ -1759,7 +1824,12 @@ private struct ReportCard<Content: View, HeaderAccessory: View>: View {
             }
             content
         }
-        .frame(maxWidth: .infinity, minHeight: 190, maxHeight: .infinity, alignment: .topLeading)
+        .frame(
+            maxWidth: .infinity,
+            minHeight: minimumHeight,
+            maxHeight: expandsVertically ? .infinity : nil,
+            alignment: .topLeading
+        )
         .padding(16)
         .glassEffect(.regular, in: .rect(cornerRadius: 18))
     }

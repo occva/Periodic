@@ -83,6 +83,8 @@ DashboardStore 持有图表币种、实际支出范围、下钻路由、请求 g
 
 DataChange、共享 today 或用户切换范围/币种触发重新计算。缓存键为 version + today + range + chartCurrency + dueHorizonDays；CPU 聚合在后台，结果回 MainActor，旧请求不覆盖新请求。模板数不计入统计，但为快照一致性可在全库版本变化后重新取值。
 
+当前窗口的 `WindowSession` 在订阅版本或本地参考日变化时一次性生成 `SubscriptionAnalytics`，缓存状态分类、有效/过期集合、币种与分类预估及下钻索引；页面重绘和页面切换直接复用该值类型快照。统计构建在后台完成后一次回到 MainActor 发布。Dashboard 的汇率状态同样由窗口会话长期持有，并按基准币种、涉及币种、参考日和刷新版本去重，避免返回页面时重复请求。
+
 ### 2.6 概况、类别及实付下钻
 
 数量卡片打开当前 DashboardSnapshot 对应的全库记录列表：总数/有效/过期/停用/未知，有效可再切周期/终生；预估卡片查看本币种参与者。分类图点击某类型，列表为该类型 + 该币种 + isForecastEligible，金额之和与图中一致。

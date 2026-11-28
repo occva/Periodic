@@ -1,5 +1,10 @@
 import SwiftUI
 
+private struct PaymentTimelineLoadID: Hashable {
+    let presentation: String
+    let paymentActivityRequest: PaymentActivityLoadRequest
+}
+
 struct TimelineView: View {
     @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
     @Environment(AppServices.self) private var services
@@ -11,11 +16,15 @@ struct TimelineView: View {
     @AppStorage(PreferenceKey.timelineUpcomingExpanded) private var isUpcomingExpanded =
         TimelinePreferences.defaultUpcomingExpanded
 
-    @State private var paymentFeature = PaymentActivityFeature()
     @State private var presentation = TimelinePresentation.expiration
     @State private var centerDate = Date()
     @State private var pendingHorizontalDayOffset = 0.0
     @State private var specialCollection: TimelineSpecialCollection?
+
+    private var paymentFeature: PaymentActivityFeature { session.paymentActivity }
+    private var paymentActivityLoadRequest: PaymentActivityLoadRequest {
+        paymentFeature.loadRequest(using: services, referenceDate: session.referenceDate)
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -55,7 +64,7 @@ struct TimelineView: View {
         }
         .task(id: paymentTimelineLoadID) {
             guard presentation == .paymentActivity else { return }
-            await paymentFeature.load(using: services)
+            await paymentFeature.load(using: services, request: paymentActivityLoadRequest)
         }
     }
 
@@ -88,7 +97,7 @@ struct TimelineView: View {
                 }
                 GeometryReader { proxy in
                     PaymentEventTimelineView(
-                        snapshot: paymentFeature.snapshot,
+                        feature: paymentFeature,
                         subscriptionIDs: session.timelineItemIDs,
                         referenceDate: session.referenceDate,
                         containerHeight: proxy.size.height,
@@ -103,12 +112,21 @@ struct TimelineView: View {
         }
     }
 
-    private var paymentTimelineLoadID: String {
-        "\(presentation.rawValue)-\(services.subscriptionDataVersion)"
+    private var paymentTimelineLoadID: PaymentTimelineLoadID {
+        PaymentTimelineLoadID(
+            presentation: presentation.rawValue,
+            paymentActivityRequest: paymentActivityLoadRequest
+        )
     }
 
     private func reloadPaymentTimeline() {
-        Task { await paymentFeature.load(using: services) }
+        Task {
+            await paymentFeature.load(
+                using: services,
+                request: paymentActivityLoadRequest,
+                force: true
+            )
+        }
     }
 
     private var upcomingSection: some View {
@@ -267,7 +285,7 @@ struct TimelineView: View {
                     }
                 }
                 .pickerStyle(.segmented)
-                .frame(width: 320)
+                .frame(width: 270)
             }
         }
 
@@ -282,6 +300,7 @@ struct TimelineView: View {
 
             if presentation == .expiration {
                 sortMenu
+                    .labelStyle(.iconOnly)
             }
 
             Menu {
@@ -312,6 +331,7 @@ struct TimelineView: View {
                     ? "line.3.horizontal.decrease.circle.fill"
                     : "line.3.horizontal.decrease.circle")
             }
+            .labelStyle(.iconOnly)
             Menu {
                 Button("空白新建") {
                     session.presentNewSubscription()
@@ -322,13 +342,16 @@ struct TimelineView: View {
             } label: {
                 Label("新建", systemImage: "plus")
             }
+            .labelStyle(.iconOnly)
 
             reminderAndSpecialItemsMenu
+                .labelStyle(.iconOnly)
 
             ToolbarSearchButton(
                 text: $session.searchText,
                 prompt: "搜索订阅名称"
             )
+            .labelStyle(.iconOnly)
         }
     }
 

@@ -21,6 +21,7 @@ final class AppServices {
     let datasetMetadataStore: DatasetMetadataStore?
     let mcpProposals: MCPProposalRegistry
     let builtinTemplates: BuiltinTemplateCatalog?
+    let templateLibrary = TemplateLibraryFeature()
     let modelContainer: ModelContainer?
     @ObservationIgnored lazy var subscriptionMutations = SubscriptionMutationService(
         services: self

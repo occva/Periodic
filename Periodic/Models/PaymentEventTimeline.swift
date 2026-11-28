@@ -113,6 +113,7 @@ struct PaymentTimelineTrackGeometry: Equatable, Sendable {
 }
 
 struct PaymentEventTimelineLayout: Equatable, Sendable {
+    static let defaultFutureMonths = 12
     static let dayWidth: CGFloat = 12
     static let iconWidth: CGFloat = 30
     static let horizontalIconSpacing: CGFloat = iconWidth / 2
@@ -120,14 +121,17 @@ struct PaymentEventTimelineLayout: Equatable, Sendable {
 
     let start: LocalDate
     let end: LocalDate
+    let dates: [LocalDate]
     let events: [PaymentTimelineEvent]
+    let placementsByDate: [LocalDate: [PaymentTimelinePlacement]]
+    let placementsByID: [String: PaymentTimelinePlacement]
     private let columnWidths: [CGFloat]
     private let columnPositions: [CGFloat]
 
     init(
         events: [PaymentTimelineEvent],
         referenceDate: LocalDate,
-        futureMonths: Int = 12
+        futureMonths: Int = Self.defaultFutureMonths
     ) {
         let earliestEvent = events.map(\.date).min()
         let baseline = earliestEvent.map { min($0, referenceDate.addingDays(-30) ?? referenceDate) }
@@ -139,7 +143,16 @@ struct PaymentEventTimelineLayout: Equatable, Sendable {
             .sorted(by: Self.eventAscending)
         start = resolvedStart
         end = resolvedEnd
+        dates = (resolvedStart.dayNumber...resolvedEnd.dayNumber)
+            .map(LocalDate.init(dayNumber:))
         self.events = resolvedEvents
+        let placementsByDate = Self.makePlacements(events: resolvedEvents)
+        self.placementsByDate = placementsByDate
+        placementsByID = Dictionary(
+            uniqueKeysWithValues: placementsByDate.values
+                .flatMap { $0 }
+                .map { ($0.id, $0) }
+        )
         columnWidths = Self.makeColumnWidths(
             start: resolvedStart,
             end: resolvedEnd,
@@ -150,10 +163,6 @@ struct PaymentEventTimelineLayout: Equatable, Sendable {
 
     var dayCount: Int {
         max(1, end.dayNumber - start.dayNumber + 1)
-    }
-
-    var dates: [LocalDate] {
-        (start.dayNumber...end.dayNumber).map(LocalDate.init(dayNumber:))
     }
 
     func columnWidth(for date: LocalDate) -> CGFloat {
@@ -169,6 +178,12 @@ struct PaymentEventTimelineLayout: Equatable, Sendable {
     }
 
     func placements() -> [LocalDate: [PaymentTimelinePlacement]] {
+        placementsByDate
+    }
+
+    private static func makePlacements(
+        events: [PaymentTimelineEvent]
+    ) -> [LocalDate: [PaymentTimelinePlacement]] {
         let eventsByDate = Dictionary(grouping: events, by: \.date)
         var placements: [PaymentTimelinePlacement] = []
         placements.reserveCapacity(events.count)
@@ -235,7 +250,10 @@ struct PaymentEventTimelineLayout: Equatable, Sendable {
 }
 
 extension PaymentActivitySnapshot {
-    func timelineEvents(subscriptionIDs: Set<UUID>) -> [PaymentTimelineEvent] {
+    func timelineEvents(
+        subscriptionIDs: Set<UUID>,
+        projectedThrough latestProjectedDate: LocalDate? = nil
+    ) -> [PaymentTimelineEvent] {
         let actual = items.compactMap { item -> PaymentTimelineEvent? in
             guard subscriptionIDs.contains(item.subscriptionID) else { return nil }
             return PaymentTimelineEvent(
@@ -252,7 +270,10 @@ extension PaymentActivitySnapshot {
             )
         }
         let projected = renewalForecasts.compactMap { item -> PaymentTimelineEvent? in
-            guard subscriptionIDs.contains(item.subscriptionID) else { return nil }
+            guard subscriptionIDs.contains(item.subscriptionID),
+                  latestProjectedDate.map({ item.renewalDate <= $0 }) ?? true else {
+                return nil
+            }
             return PaymentTimelineEvent(
                 id: "projected-\(item.id)",
                 subscriptionID: item.subscriptionID,

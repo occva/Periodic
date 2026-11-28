@@ -5,7 +5,6 @@ struct CalendarView: View {
     @Environment(AppServices.self) private var services
     @Environment(\.currencyDisplayStyle) private var currencyDisplayStyle
     @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
-    @State private var feature = PaymentActivityFeature()
     @State private var mode = CalendarDisplayMode.month
     @State private var visibleMonth: CalendarMonth
     @State private var selectedDate: LocalDate?
@@ -14,6 +13,11 @@ struct CalendarView: View {
         self.session = session
         _visibleMonth = State(initialValue: CalendarMonth(containing: session.referenceDate))
         _selectedDate = State(initialValue: session.referenceDate)
+    }
+
+    private var feature: PaymentActivityFeature { session.paymentActivity }
+    private var paymentActivityLoadRequest: PaymentActivityLoadRequest {
+        feature.loadRequest(using: services, referenceDate: session.referenceDate)
     }
 
     var body: some View {
@@ -69,8 +73,8 @@ struct CalendarView: View {
             }
         }
         .toolbar { toolbarContent }
-        .task(id: services.subscriptionDataVersion) {
-            await feature.load(using: services)
+        .task(id: paymentActivityLoadRequest) {
+            await feature.load(using: services, request: paymentActivityLoadRequest)
         }
         .accessibilityIdentifier("calendar-page")
     }
@@ -291,7 +295,7 @@ struct CalendarView: View {
                         }
                     }
                     .frame(height: 500)
-                    .scrollIndicators(.visible)
+                    .scrollIndicators(.hidden)
                 }
             }
         }
@@ -616,7 +620,13 @@ struct CalendarView: View {
     }
 
     private func reload() {
-        Task { await feature.load(using: services) }
+        Task {
+            await feature.load(
+                using: services,
+                request: paymentActivityLoadRequest,
+                force: true
+            )
+        }
     }
 }
 

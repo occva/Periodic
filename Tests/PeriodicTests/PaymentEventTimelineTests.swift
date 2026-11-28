@@ -168,6 +168,29 @@ struct PaymentEventTimelineTests {
         #expect(events.map(\.date) == [actualDate, projectedDate])
         #expect(events.allSatisfy { $0.subscriptionID == includedID })
     }
+    @Test func snapshotProjectionStopsAtTimelineHorizon() throws {
+        let subscriptionID = UUID()
+        let referenceDate = try LocalDate(iso8601Text: "2026-11-27")
+        let horizon = try #require(referenceDate.addingMonths(12))
+        let beyondHorizon = try #require(horizon.addingDays(1))
+        let snapshot = PaymentActivitySnapshot(
+            items: [],
+            invalidRecordCount: 0,
+            referenceDate: referenceDate,
+            renewalForecasts: [
+                forecast(subscriptionID: subscriptionID, date: horizon),
+                forecast(subscriptionID: subscriptionID, date: beyondHorizon),
+            ]
+        )
+
+        let events = snapshot.timelineEvents(
+            subscriptionIDs: [subscriptionID],
+            projectedThrough: horizon
+        )
+
+        #expect(events.map(\.date) == [horizon])
+    }
+
 
     @Test func compactPeriodTextOmitsRepeatedYearAndKeepsCrossYearContext() throws {
         let sameYear = event(

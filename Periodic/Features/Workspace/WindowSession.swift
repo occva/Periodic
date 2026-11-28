@@ -22,7 +22,10 @@ final class WindowSession {
     var timelineCategory: ServiceCategory?
     var timelineManagementState: ManagementState?
     var timelineBillingKind: BillingKind?
+    let paymentActivity = PaymentActivityFeature()
+    let dashboard = DashboardFeature()
     private(set) var referenceDate: LocalDate
+    private(set) var analytics: SubscriptionAnalytics
     private(set) var exchangeRateRefreshRevision = 0
     private(set) var isPresentingSubscriptionEditor = false
     private(set) var isPresentingSubscriptionDetail = false
@@ -51,11 +54,8 @@ final class WindowSession {
         timelineRange: TimelineRange = TimelinePreferences.defaultRange
     ) {
         self.referenceDate = referenceDate
+        analytics = SubscriptionAnalytics(items: [], referenceDate: referenceDate)
         self.timelineRange = timelineRange
-    }
-
-    var analytics: SubscriptionAnalytics {
-        SubscriptionAnalytics(items: items, referenceDate: referenceDate)
     }
 
     var partialLoadWarning: String? {
@@ -96,7 +96,7 @@ final class WindowSession {
     }
 
     var timelineItemIDs: Set<UUID> {
-        Set(timelineItems.map(\.id))
+        Set(items.lazy.filter(matchesTimelineFilters).map(\.id))
     }
 
     var hasTimelineFilters: Bool {
@@ -116,9 +116,7 @@ final class WindowSession {
     }
 
     var dashboardActiveSubscriptionItems: [SubscriptionListItem] {
-        items
-            .filter { analytics.status(of: $0) == .effectiveRecurring }
-            .sorted(by: expiryAscending)
+        analytics.effectiveRecurringItems
     }
 
     func dashboardMetricItems(for scope: DashboardMetricScope) -> [SubscriptionListItem] {
@@ -292,9 +290,21 @@ final class WindowSession {
 
     private func performReload(using services: AppServices, generation: Int) async {
         guard !Task.isCancelled, reloadGeneration == generation else { return }
-        referenceDate = .today
+        let nextReferenceDate = LocalDate.today
         exchangeRateRefreshRevision &+= 1
         guard let store = services.subscriptionStore else {
+            if analytics.referenceDate != nextReferenceDate {
+                let items = items
+                let nextAnalytics = await Task.detached(priority: .userInitiated) {
+                    SubscriptionAnalytics(
+                        items: items,
+                        referenceDate: nextReferenceDate
+                    )
+                }.value
+                guard !Task.isCancelled, reloadGeneration == generation else { return }
+                referenceDate = nextReferenceDate
+                analytics = nextAnalytics
+            }
             loadError = services.initializationError
             hasLoadedSubscriptions = true
             return
@@ -306,9 +316,21 @@ final class WindowSession {
         }
         do {
             let result = try await store.loadSubscriptions()
+            let next = await Task.detached(priority: .userInitiated) {
+                let items = result.subscriptions.map(SubscriptionListItem.init(dto:))
+                return (
+                    items,
+                    SubscriptionAnalytics(
+                        items: items,
+                        referenceDate: nextReferenceDate
+                    )
+                )
+            }.value
             guard !Task.isCancelled, reloadGeneration == generation else { return }
+            referenceDate = nextReferenceDate
             subscriptions = result.subscriptions
-            items = subscriptions.map(SubscriptionListItem.init(dto:))
+            items = next.0
+            analytics = next.1
             invalidSubscriptionCount = result.invalidRecordCount
             if let detailSubscriptionID,
                !subscriptions.contains(where: { $0.id == detailSubscriptionID }) {
@@ -321,6 +343,18 @@ final class WindowSession {
                 )
             }
         } catch {
+            if analytics.referenceDate != nextReferenceDate {
+                let items = items
+                let nextAnalytics = await Task.detached(priority: .userInitiated) {
+                    SubscriptionAnalytics(
+                        items: items,
+                        referenceDate: nextReferenceDate
+                    )
+                }.value
+                guard !Task.isCancelled, reloadGeneration == generation else { return }
+                referenceDate = nextReferenceDate
+                analytics = nextAnalytics
+            }
             guard !Task.isCancelled, reloadGeneration == generation else { return }
             loadError = PresentedError(error, title: "无法读取订阅")
         }
@@ -333,12 +367,16 @@ final class WindowSession {
         return query.isEmpty || item.name.localizedCaseInsensitiveContains(query)
     }
 
+    private func matchesTimelineFilters(_ item: SubscriptionListItem) -> Bool {
+        matchesSearch(item)
+            && (timelineCategory == nil || item.categoryValue == timelineCategory)
+            && (timelineManagementState == nil || item.managementState == timelineManagementState)
+            && (timelineBillingKind == nil || item.billingKindValue == timelineBillingKind)
+    }
+
     private var timelineItems: [SubscriptionListItem] {
         items
-            .filter(matchesSearch)
-            .filter { timelineCategory == nil || $0.categoryValue == timelineCategory }
-            .filter { timelineManagementState == nil || $0.managementState == timelineManagementState }
-            .filter { timelineBillingKind == nil || $0.billingKindValue == timelineBillingKind }
+            .filter(matchesTimelineFilters)
             .sorted(by: expiryAscending)
     }
 

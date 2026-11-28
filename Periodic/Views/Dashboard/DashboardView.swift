@@ -5,24 +5,22 @@ struct DashboardView: View {
     @Environment(AppServices.self) private var services
     @Environment(\.currencyDisplayStyle) private var currencyDisplayStyle
     @AppStorage(PreferenceKey.exchangeRateBaseCurrency) private var baseCurrency = CurrencyCode.cny
-    @State private var feature = DashboardFeature()
     @State private var expandedCategories = Set<ServiceCategory>()
     @State private var upcomingScope = DashboardUpcomingScope.active
     @State private var forecastTooltipItemID: UUID?
     @State private var forecastTooltipTask: Task<Void, Never>?
 
     private var analytics: SubscriptionAnalytics { session.analytics }
+    private var feature: DashboardFeature { session.dashboard }
 
     var body: some View {
-        ViewThatFits(in: .vertical) {
+        ScrollView {
             dashboardContent
-            ScrollView {
-                dashboardContent
-            }
-            .scrollIndicators(.hidden)
         }
+        .scrollIndicators(.hidden)
+        .scrollBounceBehavior(.basedOnSize)
         .toolbar { toolbarContent }
-        .task(id: categoryExchangeRateRequestID) {
+        .task(id: categoryExchangeRateRequest) {
             await loadCategoryExchangeRates()
         }
         .onDisappear {
@@ -437,16 +435,17 @@ struct DashboardView: View {
         analytics.categoryForecastGroups
     }
 
-    private var categoryExchangeRateRequestID: String {
-        let currencies = Set(analytics.categoryForecasts.map(\.currency))
-            .map(\.rawValue)
-            .sorted()
-            .joined(separator: ",")
-        return "\(session.exchangeRateRefreshRevision):\(baseCurrency.rawValue):\(currencies)"
+    private var categoryExchangeRateRequest: DashboardExchangeRateRequest {
+        DashboardExchangeRateRequest(
+            baseCurrency: baseCurrency,
+            currencies: Set(analytics.categoryForecasts.map(\.currency)),
+            referenceDate: session.referenceDate,
+            refreshRevision: session.exchangeRateRefreshRevision
+        )
     }
 
     private func categoryItems(for category: ServiceCategory) -> [SubscriptionListItem] {
-        analytics.forecastItems.filter { $0.categoryValue == category }
+        analytics.forecastItems(for: category)
     }
 
     private func categoryAmount(for group: CategoryForecastGroup) -> String {
@@ -478,9 +477,7 @@ struct DashboardView: View {
     private func loadCategoryExchangeRates() async {
         await feature.loadExchangeRates(
             using: services.exchangeRates,
-            forecasts: analytics.categoryForecasts,
-            baseCurrency: baseCurrency,
-            referenceDate: session.referenceDate
+            request: categoryExchangeRateRequest
         )
     }
 }

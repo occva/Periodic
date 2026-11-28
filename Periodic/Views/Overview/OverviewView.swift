@@ -26,10 +26,6 @@ struct OverviewView: View {
         let selected = OverviewColumnPreferences.visibleColumns(from: visibleColumnsRaw)
         return OverviewTextColumn.allCases.filter(selected.contains)
     }
-    private var analytics: SubscriptionAnalytics {
-        SubscriptionAnalytics(items: items, referenceDate: session.referenceDate)
-    }
-
     var body: some View {
         Group {
             if session.isLoading, !session.hasLoadedSubscriptions {
@@ -242,22 +238,27 @@ struct OverviewView: View {
     }
 
     private var footer: some View {
-        HStack(spacing: 16) {
+        let resultItems = items
+        let summary = OverviewResultSummary(
+            items: resultItems,
+            analytics: session.analytics
+        )
+        return HStack(spacing: 16) {
             Text(AppLocalization.format(
                 "当前结果 %d / 全库 %d",
-                items.count,
+                resultItems.count,
                 session.items.count
             ))
                 .accessibilityIdentifier("overview-result-count")
-            Text(forecastSummary)
+            Text(summary.forecastSummary)
                 .foregroundStyle(.secondary)
             Spacer()
             Text(AppLocalization.format(
                 "停用 %d · 终生 %d · 过期 %d · 日期未知 %d",
-                inactiveCount,
-                lifetimeCount,
-                expiredCount,
-                unknownDateCount
+                summary.inactiveCount,
+                summary.lifetimeCount,
+                summary.expiredCount,
+                summary.unknownDateCount
             ))
                 .foregroundStyle(.secondary)
         }
@@ -375,7 +376,7 @@ struct OverviewView: View {
                 Button("选择已过期项目") {
                     selection = Set(
                         items
-                            .filter { analytics.status(of: $0) == .expired }
+                            .filter { session.analytics.status(of: $0) == .expired }
                             .map(\.id)
                     )
                 }
@@ -415,16 +416,6 @@ struct OverviewView: View {
         session.items.isEmpty
             ? "新建第一个订阅，到期日期和费用将同步出现在三个页面。"
             : "请调整搜索词或清除快捷视图条件。"
-    }
-
-    private var inactiveCount: Int { analytics.inactiveCount }
-    private var lifetimeCount: Int { analytics.effectiveLifetimeCount }
-    private var expiredCount: Int { analytics.expiredCount }
-    private var unknownDateCount: Int { analytics.unknownDateCount }
-    private var forecastSummary: String {
-        analytics.forecastItems.isEmpty
-            ? "无参与预估的周期订阅"
-            : "周期订阅预估 \(analytics.forecastItems.count) 项"
     }
 
     private func columnVisibilityBinding(_ column: OverviewTextColumn) -> Binding<Bool> {
@@ -570,6 +561,51 @@ struct OverviewView: View {
                 expectedRevision: subscription.revision
             )
         }
+    }
+}
+
+private struct OverviewResultSummary {
+    let inactiveCount: Int
+    let lifetimeCount: Int
+    let expiredCount: Int
+    let unknownDateCount: Int
+    let forecastCount: Int
+
+    init(items: [SubscriptionListItem], analytics: SubscriptionAnalytics) {
+        var inactiveCount = 0
+        var lifetimeCount = 0
+        var expiredCount = 0
+        var unknownDateCount = 0
+        var forecastCount = 0
+
+        for item in items {
+            switch analytics.status(of: item) {
+            case .effectiveRecurring:
+                if (item.cycleMonths ?? 0) > 0 {
+                    forecastCount += 1
+                }
+            case .effectiveLifetime:
+                lifetimeCount += 1
+            case .expired:
+                expiredCount += 1
+            case .inactive:
+                inactiveCount += 1
+            case .unknownDate:
+                unknownDateCount += 1
+            }
+        }
+
+        self.inactiveCount = inactiveCount
+        self.lifetimeCount = lifetimeCount
+        self.expiredCount = expiredCount
+        self.unknownDateCount = unknownDateCount
+        self.forecastCount = forecastCount
+    }
+
+    var forecastSummary: String {
+        forecastCount == 0
+            ? "无参与预估的周期订阅"
+            : "周期订阅预估 \(forecastCount) 项"
     }
 }
 

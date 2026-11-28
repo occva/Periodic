@@ -44,8 +44,12 @@ struct ServiceIconView: View {
                   let iconCache else { return }
             isLoadingRemoteImage = true
             defer { isLoadingRemoteImage = false }
-            guard let data = try? await iconCache.data(for: iconURLString) else { return }
-            remoteImage = NSImage(data: data)
+            let image = await StoredServiceIconImageCache.shared.image(
+                for: iconURLString,
+                using: iconCache
+            )
+            guard !Task.isCancelled else { return }
+            remoteImage = image
         }
     }
 
@@ -76,6 +80,70 @@ struct ServiceIconView: View {
     @MainActor
     private func bundledImage(named resourceName: String) -> NSImage? {
         BundledServiceIconCache.shared.image(named: resourceName)
+    }
+}
+
+@MainActor
+final class IconDataTaskRegistry {
+    struct Entry {
+        let token: Int
+        let task: Task<Data?, Never>
+    }
+
+    private var entries: [String: Entry] = [:]
+    private var nextToken = 0
+
+    func entry(
+        for reference: String,
+        load: @escaping @Sendable () async -> Data?
+    ) -> Entry {
+        if let entry = entries[reference] {
+            return entry
+        }
+        nextToken &+= 1
+        let entry = Entry(token: nextToken, task: Task { await load() })
+        entries[reference] = entry
+        return entry
+    }
+
+    func finish(_ entry: Entry, for reference: String) {
+        guard entries[reference]?.token == entry.token else { return }
+        entries.removeValue(forKey: reference)
+    }
+}
+
+@MainActor
+private final class StoredServiceIconImageCache {
+    static let shared = StoredServiceIconImageCache()
+
+    private let images: NSCache<NSString, NSImage>
+    private let dataTasks = IconDataTaskRegistry()
+
+    private init() {
+        images = NSCache<NSString, NSImage>()
+        images.countLimit = 256
+    }
+
+    func image(for reference: String, using iconCache: AppleIconCache) async -> NSImage? {
+        let key = reference as NSString
+        if let image = images.object(forKey: key) {
+            return image
+        }
+
+        let entry = dataTasks.entry(for: reference) {
+            try? await iconCache.data(for: reference)
+        }
+        guard let data = await entry.task.value else {
+            dataTasks.finish(entry, for: reference)
+            return nil
+        }
+        dataTasks.finish(entry, for: reference)
+        if let image = images.object(forKey: key) {
+            return image
+        }
+        guard let image = NSImage(data: data) else { return nil }
+        images.setObject(image, forKey: key)
+        return image
     }
 }
 

@@ -13,9 +13,6 @@ struct TemplateLibraryView: View {
     let onSelectPreset: (@MainActor (SubscriptionTemplatePreset) -> Void)?
     let onCreateSubscription: @MainActor (SubscriptionCreateInput) async throws -> Void
 
-    @State private var userTemplates: [ServiceTemplateDTO] = []
-    @State private var customCategories: [TemplateCategoryDTO] = []
-    @State private var builtinCategoryAssignments: [String: TemplateCategoryAssignment] = [:]
     @State private var searchText = ""
     @State private var selection = TemplateLibrarySelection.all
     @State private var columnVisibility = NavigationSplitViewVisibility.all
@@ -25,7 +22,6 @@ struct TemplateLibraryView: View {
     @State private var categoryEditorRoute: TemplateCategoryEditorRoute?
     @State private var pendingTemplateDeletion: ServiceTemplateDTO?
     @State private var pendingCategoryDeletion: TemplateCategoryDTO?
-    @State private var error: PresentedError?
 
     private let columns = [GridItem(.adaptive(minimum: 190, maximum: 280), spacing: 12)]
     private let contentPadding: CGFloat = 16
@@ -40,6 +36,12 @@ struct TemplateLibraryView: View {
         self.onCreateSubscription = onCreateSubscription
     }
 
+    private var feature: TemplateLibraryFeature { services.templateLibrary }
+    private var userTemplates: [ServiceTemplateDTO] { feature.userTemplates }
+    private var customCategories: [TemplateCategoryDTO] { feature.customCategories }
+    private var builtinTemplates: [ServiceTemplateDTO] { feature.builtinTemplates }
+    private var allTemplates: [ServiceTemplateDTO] { feature.allTemplates }
+
     var body: some View {
         libraryLayout
         .onAppear { columnVisibility = .all }
@@ -49,7 +51,9 @@ struct TemplateLibraryView: View {
             minHeight: presentation == .sheet ? 620 : 0,
             idealHeight: presentation == .sheet ? 720 : nil
         )
-        .task(id: services.templateDataVersion) { await reloadLibrary() }
+        .task(id: services.templateDataVersion) {
+            await feature.load(using: services)
+        }
         .sheet(item: $categoryEditorRoute) { route in
             TemplateCategoryEditorView(category: route.category) { input in
                 try await services.templateMutations.saveCategory(input)
@@ -88,7 +92,10 @@ struct TemplateLibraryView: View {
         } message: {
             Text("分类中的模板会保留，并移动到“其他”。")
         }
-        .errorAlert($error)
+        .errorAlert(Binding(
+            get: { feature.error },
+            set: { feature.error = $0 }
+        ))
     }
 
     @ViewBuilder
@@ -312,32 +319,14 @@ struct TemplateLibraryView: View {
         )
     }
 
-    private var allTemplates: [ServiceTemplateDTO] { builtinTemplates + userTemplates }
-
-    private var builtinTemplates: [ServiceTemplateDTO] {
-        (services.builtinTemplates?.templates ?? []).map { template in
-            guard case .builtin(let key) = template.key,
-                  let assignment = builtinCategoryAssignments[key] else {
-                return template
-            }
-            return template.assigningCategory(assignment)
-        }
-    }
-
     private var filteredTemplates: [ServiceTemplateDTO] {
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-        return allTemplates
+        return feature.sortedTemplates
             .filter(selection.includes)
             .filter { template in
                 query.isEmpty
                     || template.name.localizedCaseInsensitiveContains(query)
                     || template.aliases.contains { $0.localizedCaseInsensitiveContains(query) }
-            }
-            .sorted {
-                if $0.name != $1.name {
-                    return $0.name.localizedStandardCompare($1.name) == .orderedAscending
-                }
-                return $0.id < $1.id
             }
     }
 
@@ -376,54 +365,12 @@ struct TemplateLibraryView: View {
 
     @MainActor
     private func reloadLibrary() async {
-        if let builtinTemplateError = services.builtinTemplateError {
-            error = builtinTemplateError
-        }
-        await reloadUserTemplates()
-        await reloadCategories()
-        await reloadBuiltinCategoryAssignments()
+        await feature.load(using: services)
     }
 
     @MainActor
     private func reloadUserTemplates() async {
-        guard let store = services.templateStore else {
-            error = PresentedError(TemplateLibraryError.storeUnavailable, title: "无法读取模板")
-            return
-        }
-        do {
-            userTemplates = try await store.fetchAll()
-        } catch {
-            self.error = PresentedError(error, title: "无法读取模板")
-        }
-    }
-
-    @MainActor
-    private func reloadCategories() async {
-        guard let store = services.templateCategoryStore else {
-            error = PresentedError(TemplateLibraryError.categoryStoreUnavailable, title: "无法读取分类")
-            return
-        }
-        do {
-            customCategories = try await store.fetchAll()
-        } catch {
-            self.error = PresentedError(error, title: "无法读取分类")
-        }
-    }
-
-    @MainActor
-    private func reloadBuiltinCategoryAssignments() async {
-        guard let store = services.builtinTemplateCategoryStore else {
-            error = PresentedError(
-                TemplateLibraryError.categoryStoreUnavailable,
-                title: "无法读取内置模板分类"
-            )
-            return
-        }
-        do {
-            builtinCategoryAssignments = try await store.fetchAssignments()
-        } catch {
-            self.error = PresentedError(error, title: "无法读取内置模板分类")
-        }
+        await feature.load(using: services)
     }
 
     private func moveTemplate(id: String, to selection: TemplateLibrarySelection) -> Bool {
@@ -449,7 +396,7 @@ struct TemplateLibraryView: View {
                 }
                 await reloadLibrary()
             } catch {
-                self.error = PresentedError(error, title: "无法移动模板")
+                feature.error = PresentedError(error, title: "无法移动模板")
             }
         }
         return true
@@ -488,7 +435,7 @@ struct TemplateLibraryView: View {
                 )
                 await reloadUserTemplates()
             } catch {
-                self.error = PresentedError(error, title: "无法删除模板")
+                feature.error = PresentedError(error, title: "无法删除模板")
             }
         }
     }
@@ -503,7 +450,7 @@ struct TemplateLibraryView: View {
                 if selection == .customCategory(category.id) { selection = .all }
                 await reloadLibrary()
             } catch {
-                self.error = PresentedError(error, title: "无法删除分类")
+                feature.error = PresentedError(error, title: "无法删除分类")
             }
         }
     }
