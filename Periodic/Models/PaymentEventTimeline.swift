@@ -15,26 +15,114 @@ struct PaymentTimelineEvent: Identifiable, Equatable, Sendable {
     let date: LocalDate
     let money: Money
     let kind: PaymentTimelineEventKind
+    let periodStart: LocalDate?
+    let periodEnd: LocalDate?
+
+    var compactPeriodText: String? {
+        guard let periodStart,
+              let periodEnd,
+              periodStart <= periodEnd else {
+            return nil
+        }
+        if periodStart.year == periodEnd.year {
+            return String(
+                format: "%02d.%02d-%02d.%02d",
+                periodStart.month,
+                periodStart.day,
+                periodEnd.month,
+                periodEnd.day
+            )
+        }
+        return String(
+            format: "%02d.%02d.%02d-%02d.%02d.%02d",
+            periodStart.year % 100,
+            periodStart.month,
+            periodStart.day,
+            periodEnd.year % 100,
+            periodEnd.month,
+            periodEnd.day
+        )
+    }
 }
 
+enum PaymentTimelineSide: Equatable, Sendable {
+    case above
+    case below
+}
 
 struct PaymentTimelinePlacement: Identifiable, Equatable, Sendable {
     var id: String { event.id }
 
     let event: PaymentTimelineEvent
     let level: Int
+    let side: PaymentTimelineSide
+}
+
+struct PaymentTimelineTrackGeometry: Equatable, Sendable {
+    static let preferredAxisGap: CGFloat = 42
+    static let nonOverlappingItemLimit = 8
+    static let nonOverlappingVerticalStep = PaymentEventTimelineLayout.iconWidth + 4
+    static let denseVerticalStep = PaymentEventTimelineLayout.iconWidth - 8
+
+    let containerHeight: CGFloat
+    let axisY: CGFloat
+    let axisGap: CGFloat
+
+    init(containerHeight: CGFloat) {
+        let height = max(containerHeight, 1)
+        let axisY = height / 2
+        let gap = min(
+            Self.preferredAxisGap,
+            max(0, axisY - PaymentEventTimelineLayout.iconWidth)
+        )
+        let availableHeight = max(
+            0,
+            axisY - gap - PaymentEventTimelineLayout.iconWidth
+        )
+
+        self.containerHeight = height
+        self.axisY = axisY
+        axisGap = gap
+        self.availableHeight = availableHeight
+    }
+
+    private let availableHeight: CGFloat
+
+    func iconOriginY(
+        for placement: PaymentTimelinePlacement,
+        maximumLevel: Int
+    ) -> CGFloat {
+        let step = verticalStep(maximumLevel: maximumLevel)
+        let levelOffset = CGFloat(placement.level) * step
+        switch placement.side {
+        case .above:
+            return axisY - axisGap - PaymentEventTimelineLayout.iconWidth - levelOffset
+        case .below:
+            return axisY + axisGap + levelOffset
+        }
+    }
+
+    func verticalStep(maximumLevel: Int) -> CGFloat {
+        guard maximumLevel > 0 else { return Self.nonOverlappingVerticalStep }
+        let itemCount = maximumLevel + 1
+        let preferredStep = itemCount <= Self.nonOverlappingItemLimit
+            ? Self.nonOverlappingVerticalStep
+            : Self.denseVerticalStep
+        return min(preferredStep, availableHeight / CGFloat(maximumLevel))
+    }
 }
 
 struct PaymentEventTimelineLayout: Equatable, Sendable {
     static let dayWidth: CGFloat = 12
     static let iconWidth: CGFloat = 30
-    static let iconSpacing: CGFloat = 4
-    static let viewportChunkDays = 30
-    static let viewportPrefetchDays = 30
+    static let horizontalIconSpacing: CGFloat = iconWidth / 2
+    static let minimumEventColumnDistance = iconWidth + horizontalIconSpacing
 
     let start: LocalDate
     let end: LocalDate
     let events: [PaymentTimelineEvent]
+    private let columnWidths: [CGFloat]
+    private let columnPositions: [CGFloat]
 
     init(
         events: [PaymentTimelineEvent],
@@ -46,11 +134,18 @@ struct PaymentEventTimelineLayout: Equatable, Sendable {
             ?? (referenceDate.addingDays(-30) ?? referenceDate)
         let resolvedStart = baseline.addingDays(-30) ?? baseline
         let resolvedEnd = referenceDate.addingMonths(futureMonths) ?? referenceDate
-        self.events = events
+        let resolvedEvents = events
             .filter { $0.date >= resolvedStart && $0.date <= resolvedEnd }
             .sorted(by: Self.eventAscending)
         start = resolvedStart
         end = resolvedEnd
+        self.events = resolvedEvents
+        columnWidths = Self.makeColumnWidths(
+            start: resolvedStart,
+            end: resolvedEnd,
+            eventDays: Array(Set(resolvedEvents.map(\.date.dayNumber))).sorted()
+        )
+        columnPositions = Self.makeColumnPositions(widths: columnWidths)
     }
 
     var dayCount: Int {
@@ -61,42 +156,68 @@ struct PaymentEventTimelineLayout: Equatable, Sendable {
         (start.dayNumber...end.dayNumber).map(LocalDate.init(dayNumber:))
     }
 
-    func placements(in visibleRange: ClosedRange<LocalDate>) -> [LocalDate: [PaymentTimelinePlacement]] {
-        let minimumDayDistance = Int(ceil((Self.iconWidth + Self.iconSpacing) / Self.dayWidth))
-        var lastDayByLevel: [Int] = []
-        var placements: [PaymentTimelinePlacement] = []
+    func columnWidth(for date: LocalDate) -> CGFloat {
+        let index = date.dayNumber - start.dayNumber
+        guard columnWidths.indices.contains(index) else { return Self.dayWidth }
+        return columnWidths[index]
+    }
 
-        for event in events where visibleRange.contains(event.date) {
-            let level = lastDayByLevel.firstIndex {
-                event.date.dayNumber - $0 >= minimumDayDistance
-            } ?? lastDayByLevel.count
-            if level == lastDayByLevel.count {
-                lastDayByLevel.append(event.date.dayNumber)
-            } else {
-                lastDayByLevel[level] = event.date.dayNumber
+    func columnPosition(for date: LocalDate) -> CGFloat {
+        let index = date.dayNumber - start.dayNumber
+        guard columnPositions.indices.contains(index) else { return 0 }
+        return columnPositions[index]
+    }
+
+    func placements() -> [LocalDate: [PaymentTimelinePlacement]] {
+        let eventsByDate = Dictionary(grouping: events, by: \.date)
+        var placements: [PaymentTimelinePlacement] = []
+        placements.reserveCapacity(events.count)
+
+        for (dateIndex, date) in eventsByDate.keys.sorted().enumerated() {
+            let side: PaymentTimelineSide = dateIndex.isMultiple(of: 2)
+                ? .above
+                : .below
+            for (level, event) in eventsByDate[date, default: []].enumerated() {
+                placements.append(PaymentTimelinePlacement(
+                    event: event,
+                    level: level,
+                    side: side
+                ))
             }
-            placements.append(PaymentTimelinePlacement(event: event, level: level))
         }
         return Dictionary(grouping: placements, by: { $0.event.date })
     }
 
-    func bufferedRange(
-        contentOffsetX: CGFloat,
-        viewportWidth: CGFloat
-    ) -> ClosedRange<LocalDate> {
-        let relativeStart = max(
-            0,
-            Int(floor(max(0, contentOffsetX) / Self.dayWidth))
-        )
-        let visibleDays = max(1, Int(ceil(viewportWidth / Self.dayWidth)))
-        let chunkOffset = (relativeStart / Self.viewportChunkDays) * Self.viewportChunkDays
-        let chunkStart = start.dayNumber + chunkOffset
-        let lower = max(start.dayNumber, chunkStart - Self.viewportPrefetchDays)
-        let upper = min(
-            end.dayNumber,
-            chunkStart + visibleDays + Self.viewportPrefetchDays * 2
-        )
-        return LocalDate(dayNumber: lower)...LocalDate(dayNumber: upper)
+    private static func makeColumnWidths(
+        start: LocalDate,
+        end: LocalDate,
+        eventDays: [Int]
+    ) -> [CGFloat] {
+        let count = max(1, end.dayNumber - start.dayNumber + 1)
+        var widths = Array(repeating: dayWidth, count: count)
+
+        for pair in zip(eventDays, eventDays.dropFirst()) {
+            let naturalDistance = CGFloat(pair.1 - pair.0) * dayWidth
+            let requiredExtra = max(0, minimumEventColumnDistance - naturalDistance)
+            guard requiredExtra > 0 else { continue }
+
+            let index = pair.0 - start.dayNumber
+            if widths.indices.contains(index) {
+                widths[index] += requiredExtra
+            }
+        }
+        return widths
+    }
+
+    private static func makeColumnPositions(widths: [CGFloat]) -> [CGFloat] {
+        var positions: [CGFloat] = []
+        positions.reserveCapacity(widths.count)
+        var position: CGFloat = 0
+        for width in widths {
+            positions.append(position)
+            position += width
+        }
+        return positions
     }
 
     private static func eventAscending(
@@ -125,7 +246,9 @@ extension PaymentActivitySnapshot {
                 iconURLString: item.iconURLString,
                 date: item.paymentDate,
                 money: item.money,
-                kind: .actual
+                kind: .actual,
+                periodStart: item.periodStart ?? item.currentPeriodStart,
+                periodEnd: item.periodEnd ?? item.currentPeriodEnd
             )
         }
         let projected = renewalForecasts.compactMap { item -> PaymentTimelineEvent? in
@@ -138,7 +261,9 @@ extension PaymentActivitySnapshot {
                 iconURLString: item.iconURLString,
                 date: item.renewalDate,
                 money: item.money,
-                kind: .projectedRenewal
+                kind: .projectedRenewal,
+                periodStart: item.periodStart,
+                periodEnd: item.periodEnd
             )
         }
         return actual + projected

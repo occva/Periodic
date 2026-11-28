@@ -13,6 +13,8 @@ struct PaymentActivityItem: Identifiable, Hashable, Sendable {
     let money: Money
     let periodStart: LocalDate?
     let periodEnd: LocalDate?
+    let currentPeriodStart: LocalDate?
+    let currentPeriodEnd: LocalDate?
     let note: String
     let attachmentCount: Int
     let createdAt: Date
@@ -30,6 +32,8 @@ struct PaymentActivityItem: Identifiable, Hashable, Sendable {
         money = payment.money
         periodStart = payment.periodStart
         periodEnd = payment.periodEnd
+        currentPeriodStart = subscription.periodStart
+        currentPeriodEnd = subscription.expiry
         note = payment.note
         attachmentCount = payment.attachmentCount
         createdAt = payment.createdAt
@@ -63,6 +67,8 @@ struct RenewalForecastItem: Identifiable, Equatable, Sendable {
     let iconURLString: String?
     let renewalDate: LocalDate
     let money: Money
+    let periodStart: LocalDate?
+    let periodEnd: LocalDate
 }
 
 struct PaymentCurrencyTotal: Identifiable, Equatable, Sendable {
@@ -585,11 +591,15 @@ struct PaymentActivitySnapshot: Sendable {
                 continue
             }
             var renewalDate = expiry
+            var periodStart = subscription.periodStart
+                ?? inferredPeriodStart(endingAt: expiry, cycleMonths: cycleMonths)
             while renewalDate < referenceDate {
+                let previousRenewalDate = renewalDate
                 guard let next = renewalDate.addingMonths(cycleMonths), next > renewalDate else {
                     break
                 }
                 renewalDate = next
+                periodStart = previousRenewalDate.addingDays(1)
             }
             while renewalDate <= forecastEnd {
                 result.append(RenewalForecastItem(
@@ -598,12 +608,16 @@ struct PaymentActivitySnapshot: Sendable {
                     iconResourceName: subscription.iconResourceName,
                     iconURLString: subscription.iconURLString,
                     renewalDate: renewalDate,
-                    money: subscription.money
+                    money: subscription.money,
+                    periodStart: periodStart,
+                    periodEnd: renewalDate
                 ))
+                let previousRenewalDate = renewalDate
                 guard let next = renewalDate.addingMonths(cycleMonths), next > renewalDate else {
                     break
                 }
                 renewalDate = next
+                periodStart = previousRenewalDate.addingDays(1)
             }
         }
         return result.sorted {
@@ -613,6 +627,23 @@ struct PaymentActivitySnapshot: Sendable {
             }
             return $0.subscriptionID.uuidString < $1.subscriptionID.uuidString
         }
+    }
+
+    private static func inferredPeriodStart(
+        endingAt expiry: LocalDate,
+        cycleMonths: Int
+    ) -> LocalDate? {
+        guard let endExclusive = expiry.addingDays(1) else { return nil }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .gmt
+        guard let shifted = calendar.date(
+            byAdding: .month,
+            value: -cycleMonths,
+            to: endExclusive.date(calendar: calendar)
+        ) else {
+            return nil
+        }
+        return LocalDate(shifted, calendar: calendar)
     }
 
     private static func paymentDescending(

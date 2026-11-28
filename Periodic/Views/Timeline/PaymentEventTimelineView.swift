@@ -1,34 +1,46 @@
 import SwiftUI
 
-struct PaymentEventTimelineView: View {
-    @Environment(\.currencyDisplayStyle) private var currencyDisplayStyle
+private enum PaymentTimelineStyle {
+    static let eventDayLabelOffsetY: CGFloat = 18
+    static let monthLabelEventOffsetX: CGFloat = -36
+    static let connectorWidth: CGFloat = 1
+    static let todayConnectorWidth: CGFloat = 2
+    static let markerDiameter: CGFloat = 7
+    static let hoverScale: CGFloat = 1.12
+    static let hoverOffsetY: CGFloat = -8
+    static let hoverCardContentWidth: CGFloat = 148
+    static let hoverCardHorizontalPadding: CGFloat = 10
+    static let hoverCardVerticalPadding: CGFloat = 8
+    static let hoverCardOuterWidth = hoverCardContentWidth + hoverCardHorizontalPadding * 2
+    static let hoverCardSpacing: CGFloat = 8
+    static let hoverCardViewportPadding: CGFloat = 8
+}
 
+private enum PaymentTimelineCoordinateSpace {
+    static let name = "payment-event-timeline"
+}
+
+struct PaymentEventTimelineView: View {
     let snapshot: PaymentActivitySnapshot
     let subscriptionIDs: Set<UUID>
     let referenceDate: LocalDate
-    let centerRequest: Int
+    let containerHeight: CGFloat
     let onDetails: (UUID) -> Void
 
-    @State private var visibleDayRange: ClosedRange<Int>?
+    @State private var hoveredEventID: String?
+    @State private var hoveredEventFrame: CGRect?
 
     var body: some View {
         let layout = PaymentEventTimelineLayout(
             events: snapshot.timelineEvents(subscriptionIDs: subscriptionIDs),
             referenceDate: referenceDate
         )
-        let visibleRange = resolvedVisibleRange(in: layout)
-        let placementsByDate = layout.placements(in: visibleRange)
-        let maximumLevel = placementsByDate.values.lazy
-            .flatMap { $0 }
-            .map(\.level)
-            .max() ?? 0
-        let trackHeight = max(
-            220,
-            CGFloat(maximumLevel + 1)
-                * (PaymentEventTimelineLayout.iconWidth + PaymentEventTimelineLayout.iconSpacing)
-                + 86
+        let placementsByDate = layout.placements()
+        let placementsByID = Dictionary(
+            uniqueKeysWithValues: placementsByDate.values
+                .flatMap { $0 }
+                .map { ($0.id, $0) }
         )
-        let axisY = trackHeight - 52
 
         if layout.events.isEmpty {
             ContentUnavailableView(
@@ -37,20 +49,27 @@ struct PaymentEventTimelineView: View {
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
+            let geometry = PaymentTimelineTrackGeometry(containerHeight: containerHeight)
+
             ScrollViewReader { proxy in
                 ScrollView(.horizontal) {
                     LazyHStack(spacing: 0) {
                         ForEach(layout.dates, id: \.dayNumber) { date in
+                            let columnWidth = layout.columnWidth(for: date)
+                            let placements = placementsByDate[date] ?? []
                             dayColumn(
                                 date,
-                                placements: placementsByDate[date] ?? [],
-                                axisY: axisY
+                                placements: placements,
+                                geometry: geometry,
+                                columnWidth: columnWidth
                             )
                             .frame(
-                                width: PaymentEventTimelineLayout.dayWidth,
-                                height: trackHeight
+                                width: columnWidth,
+                                height: geometry.containerHeight,
+                                alignment: .topLeading
                             )
                             .id(date.dayNumber)
+                            .zIndex(placements.contains { $0.id == hoveredEventID } ? 1_000 : 0)
                         }
                     }
                     .scrollTargetLayout()
@@ -58,120 +77,238 @@ struct PaymentEventTimelineView: View {
                 }
                 .scrollIndicators(.hidden)
                 .contentMargins(.horizontal, 0, for: .scrollContent)
-                .onScrollGeometryChange(for: ClosedRange<Int>.self) { geometry in
-                    let range = layout.bufferedRange(
-                        contentOffsetX: geometry.contentOffset.x,
-                        viewportWidth: geometry.containerSize.width
-                    )
-                    return range.lowerBound.dayNumber...range.upperBound.dayNumber
-                } action: { _, range in
-                    visibleDayRange = range
-                }
                 .task {
                     await centerToday(using: proxy)
                 }
-                .onChange(of: centerRequest) { _, _ in
-                    Task { await centerToday(using: proxy, animated: true) }
-                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .coordinateSpace(name: PaymentTimelineCoordinateSpace.name)
+            .overlay(alignment: .topLeading) {
+                hoverCardOverlay(
+                    iconFrame: hoveredEventFrame,
+                    placementsByID: placementsByID
+                )
             }
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("payment-event-timeline")
         }
     }
 
-    private func resolvedVisibleRange(
-        in layout: PaymentEventTimelineLayout
-    ) -> ClosedRange<LocalDate> {
-        if let visibleDayRange {
-            let lower = max(layout.start.dayNumber, visibleDayRange.lowerBound)
-            let upper = min(layout.end.dayNumber, visibleDayRange.upperBound)
-            return LocalDate(dayNumber: lower)...LocalDate(dayNumber: max(lower, upper))
-        }
-        let lower = max(layout.start.dayNumber, referenceDate.dayNumber - 60)
-        let upper = min(layout.end.dayNumber, referenceDate.dayNumber + 60)
-        return LocalDate(dayNumber: lower)...LocalDate(dayNumber: upper)
-    }
-
     private func dayColumn(
         _ date: LocalDate,
         placements: [PaymentTimelinePlacement],
-        axisY: CGFloat
+        geometry: PaymentTimelineTrackGeometry,
+        columnWidth: CGFloat
     ) -> some View {
-        ZStack(alignment: .top) {
-            axisTick(date, axisY: axisY)
-            if date == referenceDate {
-                todayMarker(axisY: axisY)
+        let maximumLevel = max(0, placements.count - 1)
+        let hasEvents = !placements.isEmpty
+        return ZStack(alignment: .topLeading) {
+            axisTick(date, axisY: geometry.axisY, columnWidth: columnWidth)
+            if let side = placements.first?.side {
+                eventConnector(
+                    side: side,
+                    geometry: geometry,
+                    isToday: date == referenceDate
+                )
+                eventDayLabel(date, axisY: geometry.axisY)
             }
             if date.day == 1, abs(date.dayNumber - referenceDate.dayNumber) > 5 {
-                monthLabel(date, axisY: axisY)
+                monthLabel(
+                    date,
+                    axisY: geometry.axisY,
+                    hasEvents: hasEvents
+                )
             }
             ForEach(placements) { placement in
-                eventButton(placement, axisY: axisY)
+                eventButton(
+                    placement,
+                    geometry: geometry,
+                    maximumLevel: maximumLevel
+                )
             }
         }
+        .frame(
+            width: columnWidth,
+            height: geometry.containerHeight,
+            alignment: .topLeading
+        )
     }
 
-    private func axisTick(_ date: LocalDate, axisY: CGFloat) -> some View {
+    private func axisTick(
+        _ date: LocalDate,
+        axisY: CGFloat,
+        columnWidth: CGFloat
+    ) -> some View {
         let isMonday = Calendar.current.component(.weekday, from: date.date()) == 2
-        return VStack(spacing: 0) {
-            Spacer().frame(height: axisY)
+        return ZStack(alignment: .topLeading) {
+            Rectangle()
+                .fill(.separator.opacity(0.5))
+                .frame(width: columnWidth, height: 1)
+                .offset(y: axisY)
             Rectangle()
                 .fill(.separator.opacity(isMonday ? 0.75 : 0.35))
                 .frame(width: 1, height: isMonday ? 8 : 4)
+                .offset(x: -0.5, y: axisY)
         }
-        .frame(maxWidth: .infinity, alignment: .center)
-        .overlay(alignment: .top) {
-            Rectangle()
-                .fill(.separator.opacity(0.5))
-                .frame(width: PaymentEventTimelineLayout.dayWidth, height: 1)
-                .offset(y: axisY)
-        }
-    }
-
-    private func todayMarker(axisY: CGFloat) -> some View {
-        ZStack(alignment: .top) {
-            Rectangle()
-                .fill(.primary.opacity(0.75))
-                .frame(width: 1, height: axisY)
-                .offset(y: 4)
-            Text(AppLocalization.string("今天"))
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.background)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 2)
-                .background(.primary, in: Capsule())
-                .fixedSize()
-                .offset(y: axisY + 22)
-        }
-        .zIndex(2)
+        .frame(
+            width: columnWidth,
+            height: axisY + 8,
+            alignment: .topLeading
+        )
         .accessibilityHidden(true)
     }
 
-    private func monthLabel(_ date: LocalDate, axisY: CGFloat) -> some View {
+    private func eventConnector(
+        side: PaymentTimelineSide,
+        geometry: PaymentTimelineTrackGeometry,
+        isToday: Bool
+    ) -> some View {
+        let connectorWidth = isToday
+            ? PaymentTimelineStyle.todayConnectorWidth
+            : PaymentTimelineStyle.connectorWidth
+        let connectorY = side == .above
+            ? geometry.axisY - geometry.axisGap
+            : geometry.axisY
+        let markerOffset = PaymentTimelineStyle.markerDiameter / 2
+
+        return ZStack(alignment: .topLeading) {
+            Rectangle()
+                .fill(.secondary.opacity(0.32))
+                .frame(width: connectorWidth, height: geometry.axisGap)
+                .offset(
+                    x: -connectorWidth / 2,
+                    y: connectorY
+                )
+            Circle()
+                .fill(.background)
+                .stroke(.secondary.opacity(0.75), lineWidth: 1)
+                .frame(
+                    width: PaymentTimelineStyle.markerDiameter,
+                    height: PaymentTimelineStyle.markerDiameter
+                )
+                .offset(
+                    x: -markerOffset,
+                    y: geometry.axisY - markerOffset
+                )
+        }
+        .frame(
+            width: 0,
+            height: geometry.containerHeight,
+            alignment: .topLeading
+        )
+        .zIndex(1)
+        .accessibilityHidden(true)
+    }
+
+    private func eventDayLabel(
+        _ date: LocalDate,
+        axisY: CGFloat
+    ) -> some View {
+        Text(String(date.day))
+            .font(.caption)
+            .monospacedDigit()
+            .foregroundStyle(.primary)
+            .padding(.horizontal, 3)
+            .padding(.vertical, 1)
+            .background(.background)
+            .fixedSize()
+            .frame(width: 0, alignment: .center)
+            .offset(y: axisY + PaymentTimelineStyle.eventDayLabelOffsetY)
+            .zIndex(2)
+            .accessibilityHidden(true)
+    }
+
+    private func monthLabel(
+        _ date: LocalDate,
+        axisY: CGFloat,
+        hasEvents: Bool
+    ) -> some View {
         Text(monthText(date))
             .font(.caption.weight(.semibold))
             .foregroundStyle(.secondary)
             .fixedSize()
-            .offset(y: axisY + 18)
+            .frame(width: 0, alignment: .center)
+            .offset(
+                x: hasEvents ? PaymentTimelineStyle.monthLabelEventOffsetX : 0,
+                y: axisY + PaymentTimelineStyle.eventDayLabelOffsetY
+            )
+            .zIndex(2)
     }
 
-    private func eventButton(_ placement: PaymentTimelinePlacement, axisY: CGFloat) -> some View {
-        let levelOffset = CGFloat(placement.level)
-            * (PaymentEventTimelineLayout.iconWidth + PaymentEventTimelineLayout.iconSpacing)
-        let top = axisY - 12 - PaymentEventTimelineLayout.iconWidth - levelOffset
+    private func eventButton(
+        _ placement: PaymentTimelinePlacement,
+        geometry: PaymentTimelineTrackGeometry,
+        maximumLevel: Int
+    ) -> some View {
         return PaymentTimelineEventButton(
             placement: placement,
-            currencyDisplayStyle: currencyDisplayStyle,
-            stemHeight: 12 + levelOffset,
             isPast: placement.event.date < referenceDate,
+            baseZIndex: 3 + Double(placement.level),
+            isHovered: hoveredEventID == placement.id,
+            onHoverChange: { isHovered, iconFrame in
+                if isHovered {
+                    hoveredEventID = placement.id
+                    hoveredEventFrame = iconFrame
+                } else if hoveredEventID == placement.id {
+                    hoveredEventID = nil
+                    hoveredEventFrame = nil
+                }
+            },
             onDetails: onDetails
         )
         .frame(
             width: PaymentEventTimelineLayout.iconWidth,
             height: PaymentEventTimelineLayout.iconWidth
         )
-        .offset(y: top)
-        .zIndex(3 + Double(placement.level))
+        .offset(
+            x: -PaymentEventTimelineLayout.iconWidth / 2,
+            y: geometry.iconOriginY(
+                for: placement,
+                maximumLevel: maximumLevel
+            )
+        )
+    }
+
+    @ViewBuilder
+    private func hoverCardOverlay(
+        iconFrame: CGRect?,
+        placementsByID: [String: PaymentTimelinePlacement]
+    ) -> some View {
+        GeometryReader { proxy in
+            if let hoveredEventID,
+               let iconFrame,
+               let placement = placementsByID[hoveredEventID] {
+                let preferredX = placement.event.date > referenceDate
+                    ? iconFrame.minX
+                        - PaymentTimelineStyle.hoverCardOuterWidth
+                        - PaymentTimelineStyle.hoverCardSpacing
+                    : iconFrame.maxX + PaymentTimelineStyle.hoverCardSpacing
+                let maximumX = max(
+                    PaymentTimelineStyle.hoverCardViewportPadding,
+                    proxy.size.width
+                        - PaymentTimelineStyle.hoverCardOuterWidth
+                        - PaymentTimelineStyle.hoverCardViewportPadding
+                )
+                let cardX = min(
+                    max(PaymentTimelineStyle.hoverCardViewportPadding, preferredX),
+                    maximumX
+                )
+                let cardY = max(
+                    PaymentTimelineStyle.hoverCardViewportPadding,
+                    iconFrame.minY + (placement.side == .below ? -44 : 0)
+                )
+
+                PaymentTimelineHoverCard(event: placement.event)
+                    .offset(x: cardX, y: cardY)
+                    .transition(.opacity.combined(with: .scale(
+                        scale: 0.96,
+                        anchor: placement.event.date > referenceDate
+                            ? .trailing
+                            : .leading
+                    )))
+            }
+        }
+        .allowsHitTesting(false)
     }
 
     private func monthText(_ date: LocalDate) -> String {
@@ -182,72 +319,111 @@ struct PaymentEventTimelineView: View {
     }
 
     @MainActor
-    private func centerToday(
-        using proxy: ScrollViewProxy,
-        animated: Bool = false
-    ) async {
+    private func centerToday(using proxy: ScrollViewProxy) async {
         await Task.yield()
-        if animated {
-            withAnimation(.easeOut(duration: 0.22)) {
-                proxy.scrollTo(referenceDate.dayNumber, anchor: .center)
-            }
-        } else {
-            proxy.scrollTo(referenceDate.dayNumber, anchor: .center)
-        }
+        proxy.scrollTo(referenceDate.dayNumber, anchor: .center)
     }
 }
 
 private struct PaymentTimelineEventButton: View {
     let placement: PaymentTimelinePlacement
-    let currencyDisplayStyle: CurrencyDisplayStyle
-    let stemHeight: CGFloat
     let isPast: Bool
+    let baseZIndex: Double
+    let isHovered: Bool
+    let onHoverChange: (Bool, CGRect) -> Void
     let onDetails: (UUID) -> Void
 
+    @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
+    @State private var frameInTimeline: CGRect = .zero
+
     var body: some View {
-        Button {
-            onDetails(placement.event.subscriptionID)
-        } label: {
-            ServiceIconView(
-                iconResourceName: placement.event.iconResourceName,
-                iconURLString: placement.event.iconURLString,
-                fallbackSeed: placement.event.subscriptionName,
-                size: PaymentEventTimelineLayout.iconWidth
-            )
-            .saturation(placement.event.kind == .projectedRenewal ? 0 : 1)
-            .opacity(placement.event.kind == .projectedRenewal ? 0.46 : isPast ? 0.55 : 1)
-            .background(.background, in: .rect(cornerRadius: 7))
-            .overlay {
-                RoundedRectangle(cornerRadius: 7)
-                    .stroke(.separator.opacity(0.55), lineWidth: 0.5)
+        ZStack(alignment: .topLeading) {
+            Button {
+                onDetails(placement.event.subscriptionID)
+            } label: {
+                ServiceIconView(
+                    iconResourceName: placement.event.iconResourceName,
+                    iconURLString: placement.event.iconURLString,
+                    fallbackSeed: placement.event.subscriptionName,
+                    size: PaymentEventTimelineLayout.iconWidth
+                )
+                .saturation(placement.event.kind == .projectedRenewal ? 0 : 1)
+                .opacity(placement.event.kind == .projectedRenewal ? 0.46 : isPast ? 0.55 : 1)
+                .background(.background, in: .rect(cornerRadius: 7))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 7)
+                        .stroke(.separator.opacity(0.55), lineWidth: 0.5)
+                }
+                .contentShape(.rect(cornerRadius: 7))
             }
-            .contentShape(.rect(cornerRadius: 7))
+            .buttonStyle(.plain)
+            .scaleEffect(isHovered ? PaymentTimelineStyle.hoverScale : 1)
+            .offset(y: isHovered ? PaymentTimelineStyle.hoverOffsetY : 0)
+            .shadow(
+                color: .black.opacity(isHovered ? 0.24 : 0),
+                radius: isHovered ? 8 : 0,
+                y: isHovered ? 4 : 0
+            )
+            .onHover { onHoverChange($0, frameInTimeline) }
+            .accessibilityLabel(placement.event.subscriptionName)
+            .accessibilityValue(accessibilityValue)
+            .accessibilityHint(AppLocalization.string("打开订阅详情"))
         }
-        .buttonStyle(.plain)
-        .help(eventHelp(placement.event))
-        .background(alignment: .bottom) {
-            Rectangle()
-                .fill(.secondary.opacity(0.32))
-                .frame(width: 1, height: stemHeight)
-                .offset(y: stemHeight)
-        }
-        .overlay(alignment: .bottom) {
-            Circle()
-                .fill(.background)
-                .stroke(.secondary.opacity(0.75), lineWidth: 1)
-                .frame(width: 7, height: 7)
-                .offset(y: stemHeight + 3.5)
-        }
+        .frame(
+            width: PaymentEventTimelineLayout.iconWidth,
+            height: PaymentEventTimelineLayout.iconWidth,
+            alignment: .topLeading
+        )
+        .zIndex(isHovered ? 1_000 : baseZIndex)
+        .animation(
+            accessibilityReduceMotion
+                ? nil
+                : .spring(duration: 0.28, bounce: 0.24),
+            value: isHovered
+        )
+        .onGeometryChange(for: CGRect.self) { geometry in
+            geometry.frame(in: .named(PaymentTimelineCoordinateSpace.name))
+        } action: { frameInTimeline = $0 }
     }
 
-    private func eventHelp(_ event: PaymentTimelineEvent) -> String {
+    private var accessibilityValue: String {
         [
-            event.date.displayText,
-            event.subscriptionName,
-            event.money.displayText(style: currencyDisplayStyle),
-            event.kind == .actual
-                ? AppLocalization.string("实际付款")
-                : AppLocalization.string("预计自动续费"),
-        ].joined(separator: "\n")
+            placement.event.money.displayText,
+            placement.event.compactPeriodText ?? AppLocalization.string("周期未记录"),
+        ].joined(separator: "，")
+    }
+}
+
+private struct PaymentTimelineHoverCard: View {
+    let event: PaymentTimelineEvent
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(event.subscriptionName)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+            Text(event.money.displayText)
+                .font(.caption.weight(.medium))
+                .foregroundStyle(.primary.opacity(0.86))
+                .monospacedDigit()
+            Text(event.compactPeriodText ?? "—")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .monospacedDigit()
+        }
+        .frame(
+            width: PaymentTimelineStyle.hoverCardContentWidth,
+            alignment: .leading
+        )
+        .padding(.horizontal, PaymentTimelineStyle.hoverCardHorizontalPadding)
+        .padding(.vertical, PaymentTimelineStyle.hoverCardVerticalPadding)
+        .background(.background.opacity(0.96), in: .rect(cornerRadius: 9))
+        .overlay {
+            RoundedRectangle(cornerRadius: 9)
+                .stroke(.separator.opacity(0.65), lineWidth: 0.5)
+        }
+        .shadow(color: .black.opacity(0.12), radius: 7, y: 2)
+        .accessibilityHidden(true)
     }
 }

@@ -243,6 +243,16 @@ struct PaymentActivityAnalyticsTests {
         #expect(monthlyForecast.subscriptionName == monthly.name)
         #expect(monthlyForecast.iconResourceName == monthly.iconResourceName)
         #expect(monthlyForecast.money == monthly.money)
+        let monthlyPeriodStart = try LocalDate(iso8601Text: "2026-11-01")
+        let forecastPeriodEnd = try LocalDate(iso8601Text: "2026-11-30")
+        #expect(monthlyForecast.periodStart == monthlyPeriodStart)
+        #expect(monthlyForecast.periodEnd == forecastPeriodEnd)
+        let quarterlyForecast = try #require(
+            snapshot.renewalForecasts.first { $0.subscriptionID == overdueQuarterly.id }
+        )
+        let quarterlyPeriodStart = try LocalDate(iso8601Text: "2026-09-01")
+        #expect(quarterlyForecast.periodStart == quarterlyPeriodStart)
+        #expect(quarterlyForecast.periodEnd == forecastPeriodEnd)
         #expect(snapshot.renewalForecasts.allSatisfy { $0.renewalDate >= referenceDate })
     }
     @Test func reportExposesCurrencyWithOnlyExpectedRenewals() throws {

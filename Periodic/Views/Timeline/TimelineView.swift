@@ -13,7 +13,6 @@ struct TimelineView: View {
 
     @State private var paymentFeature = PaymentActivityFeature()
     @State private var presentation = TimelinePresentation.expiration
-    @State private var paymentCenterRequest = 0
     @State private var centerDate = Date()
     @State private var pendingHorizontalDayOffset = 0.0
     @State private var specialCollection: TimelineSpecialCollection?
@@ -36,8 +35,11 @@ struct TimelineView: View {
                     paymentTimelineContent
                 }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .layoutPriority(1)
             upcomingSection
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .toolbar { toolbarContent }
         .sheet(item: $specialCollection) { collection in
             TimelineCollectionListView(
@@ -84,14 +86,20 @@ struct TimelineView: View {
                     .padding(.vertical, 10)
                     Divider()
                 }
-                PaymentEventTimelineView(
-                    snapshot: paymentFeature.snapshot,
-                    subscriptionIDs: session.timelineItemIDs,
-                    referenceDate: session.referenceDate,
-                    centerRequest: paymentCenterRequest,
-                    onDetails: session.presentDetails(for:)
-                )
+                GeometryReader { proxy in
+                    PaymentEventTimelineView(
+                        snapshot: paymentFeature.snapshot,
+                        subscriptionIDs: session.timelineItemIDs,
+                        referenceDate: session.referenceDate,
+                        containerHeight: proxy.size.height,
+                        onDetails: session.presentDetails(for:)
+                    )
+                    .frame(width: proxy.size.width, height: proxy.size.height)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .layoutPriority(1)
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         }
     }
 
@@ -261,34 +269,6 @@ struct TimelineView: View {
                 .pickerStyle(.segmented)
                 .frame(width: 320)
             }
-        } else {
-            ToolbarItem(placement: .navigation) {
-                Button(AppLocalization.string("回到今天"), systemImage: "scope") {
-                    paymentCenterRequest &+= 1
-                }
-            }
-        }
-
-        ToolbarItem(placement: .secondaryAction) {
-            Menu {
-                Button(AppLocalization.format("订阅提醒 %d", session.reminderCenterItemCount)) {
-                    session.presentReminderCenter(scope: .all)
-                }
-                Divider()
-                Button(AppLocalization.format("无日期 %d", session.undatedCount)) {
-                    specialCollection = .undated
-                }
-                .disabled(session.undatedCount == 0)
-                Button(AppLocalization.format("终生 %d", session.lifetimeCount)) {
-                    specialCollection = .lifetime
-                }
-                .disabled(session.lifetimeCount == 0)
-            } label: {
-                Label(
-                    "提醒与特殊项目",
-                    systemImage: "tray.full"
-                )
-            }
         }
 
         ToolbarItemGroup(placement: .primaryAction) {
@@ -343,9 +323,33 @@ struct TimelineView: View {
                 Label("新建", systemImage: "plus")
             }
 
+            reminderAndSpecialItemsMenu
+
             ToolbarSearchButton(
                 text: $session.searchText,
                 prompt: "搜索订阅名称"
+            )
+        }
+    }
+
+    private var reminderAndSpecialItemsMenu: some View {
+        Menu {
+            Button(AppLocalization.format("订阅提醒 %d", session.reminderCenterItemCount)) {
+                session.presentReminderCenter(scope: .all)
+            }
+            Divider()
+            Button(AppLocalization.format("无日期 %d", session.undatedCount)) {
+                specialCollection = .undated
+            }
+            .disabled(session.undatedCount == 0)
+            Button(AppLocalization.format("终生 %d", session.lifetimeCount)) {
+                specialCollection = .lifetime
+            }
+            .disabled(session.lifetimeCount == 0)
+        } label: {
+            Label(
+                "提醒与特殊项目",
+                systemImage: "tray.full"
             )
         }
     }
