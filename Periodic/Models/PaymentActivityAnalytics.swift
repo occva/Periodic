@@ -111,7 +111,9 @@ struct PaymentSubscriptionTotal: Identifiable, Equatable, Sendable {
     let category: ServiceCategory
     let iconResourceName: String?
     let iconURLString: String?
+    /// Base-currency amount used only for cross-currency ranking and layout.
     let amount: Decimal
+    let originalTotals: [PaymentCurrencyTotal]
     let paymentCount: Int
 }
 
@@ -146,12 +148,37 @@ struct PaymentMonthGroup: Identifiable, Equatable, Sendable {
     let items: [PaymentActivityItem]
 }
 
+private struct PaymentReportValue: Sendable {
+    let item: PaymentActivityItem
+    let amount: Decimal
+}
+
+private struct RenewalReportValue: Sendable {
+    let item: RenewalForecastItem
+    let amount: Decimal
+}
+
+private enum PaymentReportConversionError: LocalizedError {
+    case mismatchedBaseCurrency
+    case missingRate(CurrencyCode)
+
+    var errorDescription: String? {
+        switch self {
+        case .mismatchedBaseCurrency:
+            "报告汇率的基准货币与当前设置不一致。"
+        case .missingRate(let currency):
+            "缺少 \(currency.rawValue) 到基准货币的汇率。"
+        }
+    }
+}
+
 struct PaymentReportSnapshot: Sendable {
     static let empty = PaymentReportSnapshot(
         items: [],
         currencyTotals: [],
-        availableCurrencies: [],
         currency: nil,
+        currencyAmount: 0,
+        currencyPaymentCount: 0,
         categoryTotals: [],
         kindTotals: [],
         subscriptionTotals: [],
@@ -167,9 +194,12 @@ struct PaymentReportSnapshot: Sendable {
     )
 
     let items: [PaymentActivityItem]
+    /// Original payment totals, kept separate by currency.
     let currencyTotals: [PaymentCurrencyTotal]
-    let availableCurrencies: [CurrencyCode]
+    /// Base currency used by combined statistics. Nil when conversion is unavailable.
     let currency: CurrencyCode?
+    let currencyAmount: Decimal
+    let currencyPaymentCount: Int
     let categoryTotals: [PaymentCategoryTotal]
     let kindTotals: [PaymentKindTotal]
     let subscriptionTotals: [PaymentSubscriptionTotal]
@@ -182,17 +212,6 @@ struct PaymentReportSnapshot: Sendable {
     let uniquePaymentDayCount: Int
     let monthGroups: [PaymentMonthGroup]
     let heatmap: PaymentHeatmapModel?
-
-
-    var currencyAmount: Decimal {
-        guard let currency else { return 0 }
-        return currencyTotals.first { $0.currency == currency }?.amount ?? 0
-    }
-
-    var currencyPaymentCount: Int {
-        guard let currency else { return 0 }
-        return currencyTotals.first { $0.currency == currency }?.paymentCount ?? 0
-    }
 }
 
 struct PaymentActivitySnapshot: Sendable {
@@ -350,84 +369,105 @@ struct PaymentActivitySnapshot: Sendable {
         })
     }
 
-    func report(
+    func reportCurrencies(year: Int?) -> Set<CurrencyCode> {
+        var currencies = Set(items(in: year).map(\.money.currency))
+        if let year {
+            currencies.formUnion(items(in: year - 1).map(\.money.currency))
+            currencies.formUnion(
+                renewalForecasts.lazy
+                    .filter { $0.renewalDate.year == year }
+                    .map(\.money.currency)
+            )
+        } else {
+            currencies.formUnion(renewalForecasts.map(\.money.currency))
+        }
+        return currencies
+    }
+
+    func reportWithoutConversion(
         year: Int?,
-        preferredCurrency: CurrencyCode?
+        baseCurrency _: CurrencyCode
     ) -> PaymentReportSnapshot {
         let reportItems = items(in: year)
-        let currencyTotals = totals(for: reportItems)
-        let forecastCurrencies = Set(renewalForecasts.lazy.filter { forecast in
-            year.map { forecast.renewalDate.year == $0 } ?? false
-        }.map(\.money.currency))
-        let availableCurrencies = Set(currencyTotals.map(\.currency)).union(forecastCurrencies)
-            .sorted { $0.rawValue < $1.rawValue }
-        let currency = preferredCurrency.flatMap { preferred in
-            availableCurrencies.contains(preferred) ? preferred : nil
-        } ?? availableCurrencies.first
-        guard let currency else {
-            return PaymentReportSnapshot(
-                items: reportItems,
-                currencyTotals: currencyTotals,
-                availableCurrencies: availableCurrencies,
-                currency: nil,
-                categoryTotals: [],
-                kindTotals: [],
-                subscriptionTotals: [],
-                dailyTotals: [],
-                monthlyTotals: [],
-                yearlyTotals: [],
-                projectedMonthlyTotals: [],
-                projectedYearlyTotals: [],
-                previousYearAmount: nil,
-                uniquePaymentDayCount: Set(reportItems.map(\.paymentDate)).count,
-                monthGroups: Self.makeMonthGroups(reportItems),
-                heatmap: nil
-            )
+        return PaymentReportSnapshot(
+            items: reportItems,
+            currencyTotals: totals(for: reportItems),
+            currency: nil,
+            currencyAmount: 0,
+            currencyPaymentCount: 0,
+            categoryTotals: [],
+            kindTotals: [],
+            subscriptionTotals: [],
+            dailyTotals: [],
+            monthlyTotals: [],
+            yearlyTotals: [],
+            projectedMonthlyTotals: [],
+            projectedYearlyTotals: [],
+            previousYearAmount: nil,
+            uniquePaymentDayCount: Set(reportItems.map(\.paymentDate)).count,
+            monthGroups: Self.makeMonthGroups(reportItems),
+            heatmap: nil
+        )
+    }
+
+    func report(
+        year: Int?,
+        baseCurrency: CurrencyCode,
+        exchangeRateQuote: ExchangeRateQuote
+    ) throws -> PaymentReportSnapshot {
+        guard exchangeRateQuote.baseCurrency == baseCurrency else {
+            throw PaymentReportConversionError.mismatchedBaseCurrency
         }
-
-
-        let selectedCurrencyItems = reportItems.filter { $0.money.currency == currency }
-        let monthlyTotals = year.map { itemYear in
-            Self.monthlyTotals(
-                year: itemYear,
-                items: selectedCurrencyItems
-            )
+        let reportItems = items(in: year)
+        let reportValues = try Self.paymentValues(
+            reportItems,
+            exchangeRateQuote: exchangeRateQuote
+        )
+        let reportForecasts = renewalForecasts.filter { forecast in
+            year.map { forecast.renewalDate.year == $0 } ?? true
+        }
+        let forecastValues = try Self.renewalValues(
+            reportForecasts,
+            exchangeRateQuote: exchangeRateQuote
+        )
+        let currencyTotals = totals(for: reportItems)
+        let monthlyTotals = year.map { _ in
+            Self.monthlyTotals(values: reportValues)
         } ?? []
         let yearlyTotals = year == nil
-            ? Self.yearlyTotals(items: selectedCurrencyItems)
+            ? Self.yearlyTotals(values: reportValues)
             : []
-        let projectedMonthlyTotals = year.map {
-            projectedMonthlyTotals(year: $0, currency: currency)
+        let projectedMonthlyTotals = year.map { itemYear in
+            Self.projectedMonthlyTotals(year: itemYear, values: forecastValues)
         } ?? []
         let projectedYearlyTotals = year == nil
-            ? projectedYearlyTotals(currency: currency)
+            ? Self.projectedYearlyTotals(values: forecastValues)
             : []
-        let previousYearAmount = year.map { itemYear in
-            itemsByYear[itemYear - 1, default: []]
-                .lazy
-                .filter { $0.money.currency == currency }
-                .reduce(Decimal.zero) { $0 + $1.money.decimalValue }
+        let previousYearAmount: Decimal? = try year.map { itemYear in
+            try Self.paymentValues(
+                items(in: itemYear - 1),
+                exchangeRateQuote: exchangeRateQuote
+            ).reduce(Decimal.zero) { $0 + $1.amount }
         }
-        let dailyTotals = year == nil
-            ? []
-            : Self.dailyTotals(items: selectedCurrencyItems)
+        let dailyTotals = year == nil ? [] : Self.dailyTotals(values: reportValues)
+        let forecastDailyTotals = year == nil ? [] : Self.forecastDailyTotals(values: forecastValues)
         let heatmap = year.map { itemYear in
             PaymentHeatmapModel.make(
                 year: itemYear,
-                currency: currency,
                 actual: dailyTotals,
-                forecasts: renewalForecasts,
+                forecasts: forecastDailyTotals,
                 referenceDate: referenceDate
             )
         }
         return PaymentReportSnapshot(
             items: reportItems,
             currencyTotals: currencyTotals,
-            availableCurrencies: availableCurrencies,
-            currency: currency,
-            categoryTotals: Self.categoryTotals(items: selectedCurrencyItems),
-            kindTotals: Self.kindTotals(items: selectedCurrencyItems),
-            subscriptionTotals: Self.subscriptionTotals(items: selectedCurrencyItems),
+            currency: baseCurrency,
+            currencyAmount: reportValues.reduce(Decimal.zero) { $0 + $1.amount },
+            currencyPaymentCount: reportValues.count,
+            categoryTotals: Self.categoryTotals(values: reportValues),
+            kindTotals: Self.kindTotals(values: reportValues),
+            subscriptionTotals: Self.subscriptionTotals(values: reportValues),
             dailyTotals: dailyTotals,
             monthlyTotals: monthlyTotals,
             yearlyTotals: yearlyTotals,
@@ -517,16 +557,10 @@ struct PaymentActivitySnapshot: Sendable {
                 iconResourceName: first.iconResourceName,
                 iconURLString: first.iconURLString,
                 amount: values.reduce(Decimal.zero) { $0 + $1.money.decimalValue },
+                originalTotals: originalTotals(items: values),
                 paymentCount: values.count
             )
-        }.sorted {
-            if $0.amount != $1.amount { return $0.amount > $1.amount }
-            if $0.subscriptionName != $1.subscriptionName {
-                return $0.subscriptionName.localizedStandardCompare($1.subscriptionName)
-                    == .orderedAscending
-            }
-            return $0.subscriptionID.uuidString < $1.subscriptionID.uuidString
-        }
+        }.sorted(by: subscriptionTotalOrder)
     }
 
     private static func dailyTotals(
@@ -540,32 +574,186 @@ struct PaymentActivitySnapshot: Sendable {
             )
         }.sorted { $0.date < $1.date }
     }
-    private func projectedMonthlyTotals(
-        year: Int,
-        currency: CurrencyCode
-    ) -> [PaymentMonthTotal] {
-        let values = renewalForecasts.filter {
-            $0.renewalDate.year == year && $0.money.currency == currency
+    private static func paymentValues(
+        _ items: [PaymentActivityItem],
+        exchangeRateQuote: ExchangeRateQuote
+    ) throws -> [PaymentReportValue] {
+        var result: [PaymentReportValue] = []
+        result.reserveCapacity(items.count)
+        for item in items {
+            guard let amount = exchangeRateQuote.converting(
+                item.money.decimalValue,
+                from: item.money.currency
+            ) else {
+                throw PaymentReportConversionError.missingRate(item.money.currency)
+            }
+            result.append(PaymentReportValue(item: item, amount: amount))
         }
-        let groups = Dictionary(grouping: values, by: { $0.renewalDate.month })
+        return result
+    }
+
+    private static func renewalValues(
+        _ items: [RenewalForecastItem],
+        exchangeRateQuote: ExchangeRateQuote
+    ) throws -> [RenewalReportValue] {
+        var result: [RenewalReportValue] = []
+        result.reserveCapacity(items.count)
+        for item in items {
+            guard let amount = exchangeRateQuote.converting(
+                item.money.decimalValue,
+                from: item.money.currency
+            ) else {
+                throw PaymentReportConversionError.missingRate(item.money.currency)
+            }
+            result.append(RenewalReportValue(item: item, amount: amount))
+        }
+        return result
+    }
+
+    private static func monthlyTotals(
+        values: [PaymentReportValue]
+    ) -> [PaymentMonthTotal] {
+        let groups = Dictionary(grouping: values, by: { $0.item.paymentDate.month })
         return (1...12).map { month in
             let monthValues = groups[month] ?? []
             return PaymentMonthTotal(
                 month: month,
-                amount: monthValues.reduce(Decimal.zero) { $0 + $1.money.decimalValue },
+                amount: monthValues.reduce(Decimal.zero) { $0 + $1.amount },
                 paymentCount: monthValues.count
             )
         }
     }
 
-    private func projectedYearlyTotals(currency: CurrencyCode) -> [RenewalYearTotal] {
-        Dictionary(grouping: renewalForecasts.filter { $0.money.currency == currency }) {
-            $0.renewalDate.year
-        }.map { year, values in
+    private static func yearlyTotals(values: [PaymentReportValue]) -> [PaymentYearTotal] {
+        Dictionary(grouping: values, by: { $0.item.paymentDate.year }).map { year, yearValues in
+            PaymentYearTotal(
+                year: year,
+                amount: yearValues.reduce(Decimal.zero) { $0 + $1.amount },
+                paymentCount: yearValues.count
+            )
+        }.sorted { $0.year < $1.year }
+    }
+
+    private static func categoryTotals(values: [PaymentReportValue]) -> [PaymentCategoryTotal] {
+        Dictionary(grouping: values, by: { $0.item.category }).map { category, categoryValues in
+            PaymentCategoryTotal(
+                category: category,
+                amount: categoryValues.reduce(Decimal.zero) { $0 + $1.amount },
+                paymentCount: categoryValues.count
+            )
+        }.sorted {
+            if $0.amount != $1.amount { return $0.amount > $1.amount }
+            return $0.category.rawValue < $1.category.rawValue
+        }
+    }
+
+    private static func kindTotals(values: [PaymentReportValue]) -> [PaymentKindTotal] {
+        let groups = Dictionary(grouping: values, by: { $0.item.kind })
+        return SubscriptionPaymentKind.allCases.compactMap { kind in
+            guard let kindValues = groups[kind], !kindValues.isEmpty else { return nil }
+            return PaymentKindTotal(
+                kind: kind,
+                amount: kindValues.reduce(Decimal.zero) { $0 + $1.amount },
+                paymentCount: kindValues.count
+            )
+        }
+    }
+
+    private static func subscriptionTotals(
+        values: [PaymentReportValue]
+    ) -> [PaymentSubscriptionTotal] {
+        Dictionary(grouping: values, by: { $0.item.subscriptionID }).compactMap { id, itemValues in
+            guard let first = itemValues.first?.item else { return nil }
+            return PaymentSubscriptionTotal(
+                subscriptionID: id,
+                subscriptionName: first.subscriptionName,
+                category: first.category,
+                iconResourceName: first.iconResourceName,
+                iconURLString: first.iconURLString,
+                amount: itemValues.reduce(Decimal.zero) { $0 + $1.amount },
+                originalTotals: originalTotals(values: itemValues),
+                paymentCount: itemValues.count
+            )
+        }.sorted(by: subscriptionTotalOrder)
+    }
+
+    private static func originalTotals(items: [PaymentActivityItem]) -> [PaymentCurrencyTotal] {
+        Dictionary(grouping: items, by: { $0.money.currency }).map { currency, currencyItems in
+            PaymentCurrencyTotal(
+                currency: currency,
+                amount: currencyItems.reduce(Decimal.zero) { $0 + $1.money.decimalValue },
+                paymentCount: currencyItems.count
+            )
+        }.sorted { $0.currency.rawValue < $1.currency.rawValue }
+    }
+
+    private static func originalTotals(values: [PaymentReportValue]) -> [PaymentCurrencyTotal] {
+        Dictionary(grouping: values, by: { $0.item.money.currency }).map { currency, currencyValues in
+            PaymentCurrencyTotal(
+                currency: currency,
+                amount: currencyValues.reduce(Decimal.zero) { $0 + $1.item.money.decimalValue },
+                paymentCount: currencyValues.count
+            )
+        }.sorted { $0.currency.rawValue < $1.currency.rawValue }
+    }
+
+    private static func subscriptionTotalOrder(
+        _ lhs: PaymentSubscriptionTotal,
+        _ rhs: PaymentSubscriptionTotal
+    ) -> Bool {
+        if lhs.amount != rhs.amount { return lhs.amount > rhs.amount }
+        if lhs.subscriptionName != rhs.subscriptionName {
+            return lhs.subscriptionName.localizedStandardCompare(rhs.subscriptionName)
+                == .orderedAscending
+        }
+        return lhs.subscriptionID.uuidString < rhs.subscriptionID.uuidString
+    }
+
+    private static func dailyTotals(values: [PaymentReportValue]) -> [PaymentDayTotal] {
+        Dictionary(grouping: values, by: { $0.item.paymentDate }).map { date, dayValues in
+            PaymentDayTotal(
+                date: date,
+                amount: dayValues.reduce(Decimal.zero) { $0 + $1.amount },
+                paymentCount: dayValues.count
+            )
+        }.sorted { $0.date < $1.date }
+    }
+
+    private static func forecastDailyTotals(values: [RenewalReportValue]) -> [PaymentDayTotal] {
+        Dictionary(grouping: values, by: { $0.item.renewalDate }).map { date, dayValues in
+            PaymentDayTotal(
+                date: date,
+                amount: dayValues.reduce(Decimal.zero) { $0 + $1.amount },
+                paymentCount: dayValues.count
+            )
+        }.sorted { $0.date < $1.date }
+    }
+
+    private static func projectedMonthlyTotals(
+        year: Int,
+        values: [RenewalReportValue]
+    ) -> [PaymentMonthTotal] {
+        let groups = Dictionary(grouping: values.filter { $0.item.renewalDate.year == year }) {
+            $0.item.renewalDate.month
+        }
+        return (1...12).map { month in
+            let monthValues = groups[month] ?? []
+            return PaymentMonthTotal(
+                month: month,
+                amount: monthValues.reduce(Decimal.zero) { $0 + $1.amount },
+                paymentCount: monthValues.count
+            )
+        }
+    }
+
+    private static func projectedYearlyTotals(
+        values: [RenewalReportValue]
+    ) -> [RenewalYearTotal] {
+        Dictionary(grouping: values, by: { $0.item.renewalDate.year }).map { year, yearValues in
             RenewalYearTotal(
                 year: year,
-                amount: values.reduce(Decimal.zero) { $0 + $1.money.decimalValue },
-                renewalCount: values.count
+                amount: yearValues.reduce(Decimal.zero) { $0 + $1.amount },
+                renewalCount: yearValues.count
             )
         }.sorted { $0.year < $1.year }
     }

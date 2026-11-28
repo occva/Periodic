@@ -14,6 +14,7 @@ final class PaymentActivityFeature {
     private var loadingRequest: PaymentActivityLoadRequest?
     private var reportCache: [ReportCacheKey: PaymentReportSnapshot] = [:]
     private var reportCacheOrder: [ReportCacheKey] = []
+    private var reportExchangeRateQuote: ExchangeRateQuote?
     private var timelineCache: [TimelineCacheKey: PaymentEventTimelineLayout] = [:]
     private var timelineCacheOrder: [TimelineCacheKey] = []
     @ObservationIgnored private var loadTask: Task<Void, Never>?
@@ -76,29 +77,53 @@ final class PaymentActivityFeature {
 
     func cachedReport(
         year: Int?,
-        preferredCurrency: CurrencyCode?
+        baseCurrency: CurrencyCode
     ) -> PaymentReportSnapshot? {
-        reportCache[ReportCacheKey(year: year, preferredCurrency: preferredCurrency)]
+        reportCache[ReportCacheKey(year: year, baseCurrency: baseCurrency)]
     }
 
     func report(
         year: Int?,
-        preferredCurrency: CurrencyCode?
-    ) async -> PaymentReportSnapshot {
-        let key = ReportCacheKey(year: year, preferredCurrency: preferredCurrency)
+        baseCurrency: CurrencyCode,
+        exchangeRateQuote: ExchangeRateQuote
+    ) async throws -> PaymentReportSnapshot {
+        if reportExchangeRateQuote != exchangeRateQuote {
+            reportExchangeRateQuote = exchangeRateQuote
+            reportCache.removeAll(keepingCapacity: true)
+            reportCacheOrder.removeAll(keepingCapacity: true)
+        }
+        let key = ReportCacheKey(year: year, baseCurrency: baseCurrency)
         if let cached = reportCache[key] {
             return cached
         }
         let snapshot = snapshot
         let revision = snapshotRevision
-        let report = await Task.detached(priority: .userInitiated) {
-            snapshot.report(year: year, preferredCurrency: preferredCurrency)
+        let report = try await Task.detached(priority: .userInitiated) {
+            try snapshot.report(
+                year: year,
+                baseCurrency: baseCurrency,
+                exchangeRateQuote: exchangeRateQuote
+            )
         }.value
         guard revision == snapshotRevision else {
-            return await self.report(year: year, preferredCurrency: preferredCurrency)
+            return try await self.report(
+                year: year,
+                baseCurrency: baseCurrency,
+                exchangeRateQuote: exchangeRateQuote
+            )
         }
         cache(report, for: key)
         return report
+    }
+
+    func reportWithoutConversion(
+        year: Int?,
+        baseCurrency: CurrencyCode
+    ) async -> PaymentReportSnapshot {
+        let snapshot = snapshot
+        return await Task.detached(priority: .userInitiated) {
+            snapshot.reportWithoutConversion(year: year, baseCurrency: baseCurrency)
+        }.value
     }
 
     func timelineLayout(
@@ -173,6 +198,7 @@ final class PaymentActivityFeature {
             snapshotRevision &+= 1
             loadedRequest = request
             reportCache.removeAll(keepingCapacity: true)
+            reportExchangeRateQuote = nil
             reportCacheOrder.removeAll(keepingCapacity: true)
             timelineCache.removeAll(keepingCapacity: true)
             timelineCacheOrder.removeAll(keepingCapacity: true)
@@ -216,7 +242,7 @@ struct PaymentActivityLoadRequest: Hashable, Sendable {
 
 private struct ReportCacheKey: Hashable, Sendable {
     let year: Int?
-    let preferredCurrency: CurrencyCode?
+    let baseCurrency: CurrencyCode
 }
 
 private struct TimelineCacheKey: Hashable, Sendable {

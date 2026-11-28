@@ -688,13 +688,15 @@
 "年度支出走势" = "Annual Spending Trend";
 "月度支出走势" = "Monthly Spending Trend";
 "该币种没有实际或预计支出" = "No actual or expected spending in this currency";
+"换算总费用 ≈ %@ · %d 笔" = "Converted total ≈ %@ · %d payments";
+"%@ 实际支出 %@ · %d 笔" = "%@ actual spending %@ · %d payments";
+"实际 %@ · %d 笔" = "Actual %@ · %d payments";
 "支出构成" = "Spending Composition";
 "暂无构成数据" = "No composition data";
 "付款类型" = "Payment Type";
 "暂无付款类型数据" = "No payment type data";
 "币种分布" = "Currency Distribution";
 "暂无币种数据" = "No currency data";
-"不同币种不换汇、不相加。" = "Different currencies are neither converted nor added together.";
 "订阅支出排行" = "Subscription Spending Ranking";
 "暂无订阅排行" = "No subscription ranking data";
 "钱花在哪里" = "Where the Money Went";
@@ -799,7 +801,6 @@
 "保存修改" = "Save Changes";
 "取消修改" = "Cancel Changes";
 "清除" = "Clear";
-"%d 笔（短）" = "%d times";
 "有效" = "Active";
 "到期状态" = "Expiration";
 "当前结果 %d / 全库 %d" = "%d shown / %d total";

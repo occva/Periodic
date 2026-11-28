@@ -54,11 +54,6 @@ struct SubscriptionDomainTests {
         let month = try #require(LocalDate(year: 2026, month: 11, day: 1))
         #expect(AppLocalization.yearMonth(month.date(), language: .english) == "November 2026")
         #expect(AppLocalization.string("本地图片", language: .english) == "Local")
-        #expect(AppLocalization.format(
-            "%d 笔（短）",
-            arguments: [18],
-            language: .english
-        ) == "18 times")
         #expect(AppLocalization.string("到期自动续费", language: .english) == "Renewals Due")
         #expect(AppLocalization.string(
             "从“全部模板”拖动模板到左侧分类。",

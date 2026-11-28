@@ -5,12 +5,14 @@ struct ReportView: View {
     @Bindable var session: WindowSession
     @Environment(AppServices.self) private var services
     @Environment(\.currencyDisplayStyle) private var currencyDisplayStyle
+    @AppStorage(PreferenceKey.exchangeRateBaseCurrency) private var baseCurrency = CurrencyCode.cny
     @State private var selectedYear: Int?
-    @State private var chartCurrency: CurrencyCode?
     @State private var selectedPaymentMonth: CalendarMonth
     @State private var report = PaymentReportSnapshot.empty
     @State private var displayedYear: Int?
     @State private var paymentMonthGroups: [PaymentMonthGroup] = []
+    @State private var exchangeRateQuote: ExchangeRateQuote?
+    @State private var exchangeRateError: PresentedError?
     @State private var isPresentingPaymentDetails = false
     @State private var reportGeneration = 0
     @State private var isBuildingReport = false
@@ -19,12 +21,12 @@ struct ReportView: View {
     init(session: WindowSession) {
         self.session = session
         let year = session.referenceDate.year
+        let baseCurrency = AppPreferenceValues.exchangeRateBaseCurrency
         let cachedReport = session.paymentActivity.cachedReport(
             year: year,
-            preferredCurrency: nil
+            baseCurrency: baseCurrency
         )
         _selectedYear = State(initialValue: year)
-        _chartCurrency = State(initialValue: cachedReport?.currency)
         _selectedPaymentMonth = State(initialValue: CalendarMonth(containing: session.referenceDate))
         _report = State(initialValue: cachedReport ?? .empty)
         _displayedYear = State(initialValue: year)
@@ -33,6 +35,7 @@ struct ReportView: View {
     }
 
     private var feature: PaymentActivityFeature { session.paymentActivity }
+    private var chartCurrency: CurrencyCode? { report.currency }
     private var paymentActivityLoadRequest: PaymentActivityLoadRequest {
         feature.loadRequest(using: services, referenceDate: session.referenceDate)
     }
@@ -54,6 +57,17 @@ struct ReportView: View {
                 ScrollView {
                         LazyVStack(alignment: .leading, spacing: 16) {
                             if let error = feature.error {
+                                HStack(spacing: 10) {
+                                    Label(error.message, systemImage: "exclamationmark.triangle")
+                                        .foregroundStyle(.secondary)
+                                    Spacer()
+                                    Button("重试") { reload() }
+                                }
+                                .font(.callout)
+                                .padding(12)
+                                .glassEffect(.regular, in: .rect(cornerRadius: 12))
+                            }
+                            if let error = exchangeRateError {
                                 HStack(spacing: 10) {
                                     Label(error.message, systemImage: "exclamationmark.triangle")
                                         .foregroundStyle(.secondary)
@@ -115,14 +129,13 @@ struct ReportView: View {
         .task(id: paymentActivityLoadRequest) {
             await feature.load(using: services, request: paymentActivityLoadRequest)
             guard feature.hasLoaded else { return }
-            if hasBuiltReport,
-               feature.cachedReport(year: selectedYear, preferredCurrency: nil) != nil {
-                return
-            }
-            await rebuildReport(preferredCurrency: chartCurrency)
+            await rebuildReport()
         }
         .onChange(of: selectedYear) { _, _ in
-            Task { await rebuildReport(preferredCurrency: chartCurrency) }
+            Task { await rebuildReport() }
+        }
+        .onChange(of: baseCurrency) { _, _ in
+            Task { await rebuildReport() }
         }
         .accessibilityIdentifier("report-page")
         .sheet(isPresented: $isPresentingPaymentDetails) {
@@ -162,6 +175,12 @@ struct ReportView: View {
         VStack(alignment: .leading, spacing: 14) {
             Text(AppLocalization.format("%d 笔付款", report.items.count))
                 .font(.title2.weight(.semibold))
+            if let chartCurrency {
+                Text("≈ \(Money.display(report.currencyAmount, currency: chartCurrency, style: currencyDisplayStyle))")
+                    .font(.system(.largeTitle, design: .rounded, weight: .bold))
+                    .monospacedDigit()
+                    .help(exchangeRateQuote?.disclosure ?? "按基准货币折算")
+            }
             Text(periodDescription)
                 .font(.callout)
                 .foregroundStyle(.secondary)
@@ -275,7 +294,7 @@ struct ReportView: View {
         ReportCard(
             title: "每日支出",
             symbol: "calendar.day.timeline.leading",
-            headerAccessory: { currencyPicker }
+            headerAccessory: { reportCurrencyBadge }
         ) {
             if let heatmap = report.heatmap, let chartCurrency {
                 ReportDailyHeatmap(
@@ -289,13 +308,12 @@ struct ReportView: View {
             }
         }
     }
-
     @ViewBuilder
     private func insightMetrics(currency: CurrencyCode) -> some View {
         insightMetric(
             title: displayedYear == nil ? "单笔平均" : "较上年",
             value: comparisonText(currency: currency),
-            detail: displayedYear == nil ? "所选币种全部付款" : "同币种全年实付",
+            detail: nil,
             symbol: "arrow.up.right"
         )
         insightMetric(
@@ -306,8 +324,8 @@ struct ReportView: View {
         )
         insightMetric(
             title: "最高订阅",
-            value: topSubscriptionText(currency: currency),
-            detail: "按所选期间累计",
+            value: topSubscriptionText,
+            detail: nil,
             symbol: "crown"
         )
         insightMetric(
@@ -321,7 +339,7 @@ struct ReportView: View {
     private func insightMetric(
         title: String,
         value: String,
-        detail: String,
+        detail: String?,
         symbol: String
     ) -> some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -332,9 +350,11 @@ struct ReportView: View {
                 .font(.headline)
                 .monospacedDigit()
                 .lineLimit(1)
-            Text(AppLocalization.string(detail))
-                .font(.caption)
-                .foregroundStyle(.secondary)
+            if let detail {
+                Text(AppLocalization.string(detail))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
         }
         .frame(
             minWidth: 190,
@@ -350,7 +370,7 @@ struct ReportView: View {
         ReportCard(
             title: displayedYear == nil ? "年度支出走势" : "月度支出走势",
             symbol: "chart.xyaxis.line",
-            headerAccessory: { currencyPicker }
+            headerAccessory: { reportCurrencyBadge }
         ) {
             let projections = displayedYear == nil ? [] : projectedTrendPoints
             if chartCurrency != nil,
@@ -399,7 +419,7 @@ struct ReportView: View {
                                     style: currencyDisplayStyle
                                 ))
                                 .monospacedDigit()
-                                Text(AppLocalization.format("%d 笔（短）", total.paymentCount))
+                                Text(AppLocalization.format("%d 笔", total.paymentCount))
                                     .foregroundStyle(.secondary)
                                     .frame(width: 56, alignment: .trailing)
                             }
@@ -470,11 +490,6 @@ struct ReportView: View {
                         .help("\(currencyDisplayStyle.label(for: total.currency)) · \(totalText(total)) · \(total.paymentCount) 笔 · 不换汇")
                         if total.id != selectedTotals.last?.id { Divider() }
                     }
-                    Text("不同币种不换汇、不相加。")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.top, 10)
                 }
             }
         }
@@ -507,7 +522,10 @@ struct ReportView: View {
                                         .foregroundStyle(.secondary)
                                 }
                                 Spacer(minLength: 8)
-                                Text(Money.display(total.amount, currency: chartCurrency, style: currencyDisplayStyle))
+                                Text(originalPaymentTotalsText(
+                                    total.originalTotals,
+                                    style: currencyDisplayStyle
+                                ))
                                     .fontWeight(.medium)
                                     .monospacedDigit()
                             }
@@ -516,7 +534,7 @@ struct ReportView: View {
                         }
                         .buttonStyle(.plain)
                         .accessibilityHint("打开订阅详情")
-                        .help("第 \(index + 1) 名 · \(total.subscriptionName) · \(Money.display(total.amount, currency: chartCurrency, style: currencyDisplayStyle)) · \(total.paymentCount) 笔")
+                        .help("第 \(index + 1) 名 · \(total.subscriptionName) · \(originalPaymentTotalsText(total.originalTotals, style: currencyDisplayStyle)) · 折算约 \(Money.display(total.amount, currency: chartCurrency, style: currencyDisplayStyle)) · \(total.paymentCount) 笔")
                         if total.id != subscriptionTotals.prefix(10).last?.id { Divider() }
                     }
                 }
@@ -647,24 +665,15 @@ struct ReportView: View {
         .accessibilityLabel(AppLocalization.string("付款明细月份"))
     }
 
-    private var currencyPicker: some View {
-        Picker("图表币种", selection: chartCurrencySelection) {
-            ForEach(availableCurrencies) { currency in
-                Text(currencyDisplayStyle.label(for: currency)).tag(Optional(currency))
-            }
+    @ViewBuilder
+    private var reportCurrencyBadge: some View {
+        if let chartCurrency {
+            Text("≈ \(currencyDisplayStyle.label(for: chartCurrency))")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .help(exchangeRateQuote?.disclosure ?? "按基准货币折算")
+                .accessibilityLabel("统计基准货币：\(currencyDisplayStyle.label(for: chartCurrency))")
         }
-        .labelsHidden()
-        .fixedSize()
-        .accessibilityLabel("图表币种")
-    }
-
-    private var chartCurrencySelection: Binding<CurrencyCode?> {
-        Binding(
-            get: { chartCurrency },
-            set: { currency in
-                Task { await rebuildReport(preferredCurrency: currency) }
-            }
-        )
     }
 
     @ToolbarContentBuilder
@@ -700,9 +709,6 @@ struct ReportView: View {
         feature.snapshot.availableYears(including: session.referenceDate.year)
     }
 
-    private var availableCurrencies: [CurrencyCode] {
-        report.availableCurrencies
-    }
 
     private var categoryTotals: [PaymentCategoryTotal] {
         report.categoryTotals
@@ -733,21 +739,27 @@ struct ReportView: View {
 
     private var trendPoints: [ReportTrendPoint] {
         if displayedYear != nil {
-            return report.monthlyTotals.map {
+            return report.monthlyTotals.map { total in
                 ReportTrendPoint(
-                    id: String($0.month),
-                    label: monthLabel($0.month),
-                    amount: $0.amount,
-                    paymentCount: $0.paymentCount
+                    id: String(total.month),
+                    label: monthLabel(total.month),
+                    amount: total.amount,
+                    paymentCount: total.paymentCount,
+                    originalTotals: originalTotals(
+                        for: report.items.filter { $0.paymentDate.month == total.month }
+                    )
                 )
             }
         }
-        return report.yearlyTotals.map {
+        return report.yearlyTotals.map { total in
             ReportTrendPoint(
-                id: String($0.year),
-                label: String($0.year),
-                amount: $0.amount,
-                paymentCount: $0.paymentCount
+                id: String(total.year),
+                label: String(total.year),
+                amount: total.amount,
+                paymentCount: total.paymentCount,
+                originalTotals: originalTotals(
+                    for: report.items.filter { $0.paymentDate.year == total.year }
+                )
             )
         }
     }
@@ -755,14 +767,26 @@ struct ReportView: View {
     private var cumulativeTrendPoints: [ReportTrendPoint] {
         var cumulativeAmount = Decimal.zero
         var cumulativeCount = 0
+        var cumulativeOriginals: [CurrencyCode: PaymentCurrencyTotal] = [:]
         return trendPoints.map { point in
             cumulativeAmount += point.amount
             cumulativeCount += point.paymentCount
+            for total in point.originalTotals {
+                let previous = cumulativeOriginals[total.currency]
+                cumulativeOriginals[total.currency] = PaymentCurrencyTotal(
+                    currency: total.currency,
+                    amount: (previous?.amount ?? 0) + total.amount,
+                    paymentCount: (previous?.paymentCount ?? 0) + total.paymentCount
+                )
+            }
             return ReportTrendPoint(
                 id: point.id,
                 label: point.label,
                 amount: cumulativeAmount,
-                paymentCount: cumulativeCount
+                paymentCount: cumulativeCount,
+                originalTotals: cumulativeOriginals.values.sorted {
+                    $0.currency.rawValue < $1.currency.rawValue
+                }
             )
         }
     }
@@ -774,7 +798,8 @@ struct ReportView: View {
                     id: "projected-\($0.month)",
                     label: monthLabel($0.month),
                     amount: $0.amount,
-                    paymentCount: $0.paymentCount
+                    paymentCount: $0.paymentCount,
+                    originalTotals: []
                 )
             }
         }
@@ -783,9 +808,20 @@ struct ReportView: View {
                 id: "projected-\($0.year)",
                 label: String($0.year),
                 amount: $0.amount,
-                paymentCount: $0.renewalCount
+                paymentCount: $0.renewalCount,
+                originalTotals: []
             )
         }
+    }
+
+    private func originalTotals(for items: [PaymentActivityItem]) -> [PaymentCurrencyTotal] {
+        Dictionary(grouping: items, by: { $0.money.currency }).map { currency, values in
+            PaymentCurrencyTotal(
+                currency: currency,
+                amount: values.reduce(Decimal.zero) { $0 + $1.money.decimalValue },
+                paymentCount: values.count
+            )
+        }.sorted { $0.currency.rawValue < $1.currency.rawValue }
     }
 
 
@@ -842,9 +878,9 @@ struct ReportView: View {
         return "\(peak.label) · \(Money.display(peak.amount, currency: currency, style: currencyDisplayStyle))"
     }
 
-    private func topSubscriptionText(currency: CurrencyCode) -> String {
+    private var topSubscriptionText: String {
         guard let top = subscriptionTotals.first else { return "—" }
-        return "\(top.subscriptionName) · \(Money.display(top.amount, currency: currency, style: currencyDisplayStyle))"
+        return "\(top.subscriptionName) · \(originalPaymentTotalsText(top.originalTotals, style: currencyDisplayStyle))"
     }
 
     private func totalRows(
@@ -858,7 +894,7 @@ struct ReportView: View {
                     Spacer()
                     Text(Money.display(row.amount, currency: currency, style: currencyDisplayStyle))
                         .monospacedDigit()
-                    Text(AppLocalization.format("%d 笔（短）", row.count))
+                    Text(AppLocalization.format("%d 笔", row.count))
                         .foregroundStyle(.secondary)
                         .frame(width: 56, alignment: .trailing)
                 }
@@ -878,23 +914,57 @@ struct ReportView: View {
         self.selectedYear = selectedYear + direction
     }
 
-    private func rebuildReport(preferredCurrency: CurrencyCode?) async {
+    private func rebuildReport() async {
         reportGeneration &+= 1
         let currentGeneration = reportGeneration
         let year = selectedYear
+        let requestedBaseCurrency = baseCurrency
         isBuildingReport = true
         defer {
             if currentGeneration == reportGeneration { isBuildingReport = false }
         }
-        let next = await feature.report(
-            year: year,
-            preferredCurrency: preferredCurrency
-        )
-        guard !Task.isCancelled, currentGeneration == reportGeneration else { return }
+        do {
+            let currencies = feature.snapshot.reportCurrencies(year: year)
+            let quote: ExchangeRateQuote
+            if currencies.isEmpty || currencies == Set([requestedBaseCurrency]) {
+                quote = ExchangeRateQuote(
+                    baseCurrency: requestedBaseCurrency,
+                    date: session.referenceDate.displayText,
+                    ratesPerBaseUnit: [requestedBaseCurrency: 1],
+                    isStale: false,
+                    source: .identity
+                )
+            } else {
+                quote = try await services.exchangeRates.latestQuote(
+                    baseCurrency: requestedBaseCurrency,
+                    currencies: currencies
+                )
+            }
+            let next = try await feature.report(
+                year: year,
+                baseCurrency: requestedBaseCurrency,
+                exchangeRateQuote: quote
+            )
+            guard !Task.isCancelled, currentGeneration == reportGeneration else { return }
+            exchangeRateQuote = quote
+            exchangeRateError = nil
+            applyReport(next, year: year)
+        } catch {
+            let next = await feature.reportWithoutConversion(
+                year: year,
+                baseCurrency: requestedBaseCurrency
+            )
+            guard !Task.isCancelled, currentGeneration == reportGeneration else { return }
+            exchangeRateQuote = nil
+            exchangeRateError = PresentedError(error, title: "无法换算报告")
+            applyReport(next, year: year)
+        }
+    }
+
+    private func applyReport(_ next: PaymentReportSnapshot, year: Int?) {
         report = next
         paymentMonthGroups = next.monthGroups
         displayedYear = year
-        chartCurrency = next.currency
         selectedPaymentMonth = defaultPaymentMonth(for: year)
         hasBuiltReport = true
     }
@@ -907,10 +977,19 @@ struct ReportView: View {
                 force: true
             )
             guard feature.hasLoaded else { return }
-            await rebuildReport(preferredCurrency: chartCurrency)
+            await rebuildReport()
         }
     }
 }
+private func originalPaymentTotalsText(
+    _ totals: [PaymentCurrencyTotal],
+    style: CurrencyDisplayStyle
+) -> String {
+    totals.map {
+        Money.display($0.amount, currency: $0.currency, style: style)
+    }.joined(separator: " · ")
+}
+
 private struct ReportPaymentDetailsView: View {
     @Environment(\.dismiss) private var dismiss
     @Binding var selectedMonth: CalendarMonth
@@ -1272,12 +1351,31 @@ private struct ReportTrendChart: View {
         return VStack(alignment: .leading, spacing: 4) {
             Text(label).font(.caption.weight(.semibold))
             if let currency, let actualPoint {
-                Text(AppLocalization.format(
-                    "实际 %@ · %d 笔",
-                    Money.display(actualPoint.amount, currency: currency, style: currencyDisplayStyle),
-                    actualPoint.paymentCount
-                ))
-                    .font(.caption2)
+                if actualPoint.originalTotals.count > 1 {
+                    Text(AppLocalization.format(
+                        "换算总费用 ≈ %@ · %d 笔",
+                        Money.display(actualPoint.amount, currency: currency, style: currencyDisplayStyle),
+                        actualPoint.paymentCount
+                    ))
+                        .font(.caption2)
+                    ForEach(actualPoint.originalTotals) { total in
+                        Text(AppLocalization.format(
+                            "%@ 实际支出 %@ · %d 笔",
+                            total.currency.rawValue,
+                            Money.display(total.amount, currency: total.currency, style: currencyDisplayStyle),
+                            total.paymentCount
+                        ))
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                } else if let total = actualPoint.originalTotals.first {
+                    Text(AppLocalization.format(
+                        "实际 %@ · %d 笔",
+                        Money.display(total.amount, currency: total.currency, style: currencyDisplayStyle),
+                        total.paymentCount
+                    ))
+                        .font(.caption2)
+                }
             }
             if let currency, let projectedPoint, projectedPoint.amount > 0 {
                 Text(AppLocalization.format(
@@ -1407,7 +1505,10 @@ private struct ReportTreemap: View {
                         .font(.caption.weight(.semibold))
                         .lineLimit(1)
                     if rect.height > 100 {
-                        Text(Money.display(total.amount, currency: currency, style: currencyDisplayStyle))
+                        Text(originalPaymentTotalsText(
+                            total.originalTotals,
+                            style: currencyDisplayStyle
+                        ))
                             .font(.caption2)
                             .monospacedDigit()
                             .lineLimit(1)
@@ -1423,7 +1524,7 @@ private struct ReportTreemap: View {
         .buttonStyle(.plain)
         .offset(x: rect.minX, y: rect.minY)
         .help(tileHoverText(total))
-        .accessibilityLabel("\(total.subscriptionName)，\(Money.display(total.amount, currency: currency, style: currencyDisplayStyle))")
+        .accessibilityLabel("\(total.subscriptionName)，\(originalPaymentTotalsText(total.originalTotals, style: currencyDisplayStyle))")
     }
 
     private func groupHoverText(_ group: TreemapGroup) -> String {
@@ -1448,8 +1549,9 @@ private struct ReportTreemap: View {
             ? NSDecimalNumber(decimal: total.amount / groupAmount * 100).doubleValue
             : 0
         return AppLocalization.format(
-            "%@ · %@ · %d 笔 · 占分类 %.1f%% · 占总支出 %.1f%%",
+            "%@ · %@ · 折算约 %@ · %d 笔 · 占分类 %.1f%% · 占总支出 %.1f%%",
             total.subscriptionName,
+            originalPaymentTotalsText(total.originalTotals, style: currencyDisplayStyle),
             Money.display(total.amount, currency: currency, style: currencyDisplayStyle),
             total.paymentCount,
             groupShare,
@@ -1493,6 +1595,7 @@ private struct ReportTrendPoint: Identifiable {
     let label: String
     let amount: Decimal
     let paymentCount: Int
+    let originalTotals: [PaymentCurrencyTotal]
 
     var doubleAmount: Double { NSDecimalNumber(decimal: amount).doubleValue }
 

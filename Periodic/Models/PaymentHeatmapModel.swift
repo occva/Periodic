@@ -34,9 +34,8 @@ struct PaymentHeatmapModel: Equatable, Sendable {
 
     static func make(
         year: Int,
-        currency: CurrencyCode,
         actual: [PaymentDayTotal],
-        forecasts: [RenewalForecastItem],
+        forecasts: [PaymentDayTotal],
         referenceDate: LocalDate
     ) -> PaymentHeatmapModel {
         guard let first = LocalDate(year: year, month: 1, day: 1),
@@ -67,13 +66,12 @@ struct PaymentHeatmapModel: Equatable, Sendable {
             var count = 0
         }
         var forecastsByIndex: [Int: ForecastAccumulator] = [:]
-        for forecast in forecasts where forecast.renewalDate.year == year
-            && forecast.money.currency == currency {
-            let index = forecast.renewalDate.dayNumber - gridStart.dayNumber
+        for total in forecasts where total.date.year == year {
+            let index = total.date.dayNumber - gridStart.dayNumber
             guard (0..<cellCount).contains(index) else { continue }
             var accumulator = forecastsByIndex[index] ?? ForecastAccumulator()
-            accumulator.amount += forecast.money.decimalValue
-            accumulator.count += 1
+            accumulator.amount += total.amount
+            accumulator.count += total.paymentCount
             forecastsByIndex[index] = accumulator
         }
 

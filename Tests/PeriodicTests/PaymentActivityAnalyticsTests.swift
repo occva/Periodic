@@ -157,21 +157,45 @@ struct PaymentActivityAnalyticsTests {
             PaymentDayTotal(date: firstDay, amount: 10, paymentCount: 1),
             PaymentDayTotal(date: secondDay, amount: 25, paymentCount: 2),
         ])
-        let report = snapshot.report(year: 2026, preferredCurrency: .cny)
+        let quote = exchangeRateQuote(rates: [.cny: 1, .usd: Decimal(1) / 10])
+        let report = try snapshot.report(
+            year: 2026,
+            baseCurrency: .cny,
+            exchangeRateQuote: quote
+        )
         #expect(report.items.count == 4)
         #expect(report.currency == .cny)
-        #expect(report.currencyAmount == 35)
-        #expect(report.currencyPaymentCount == 3)
+        #expect(report.currencyTotals == [
+            PaymentCurrencyTotal(currency: .cny, amount: 35, paymentCount: 3),
+            PaymentCurrencyTotal(currency: .usd, amount: 9, paymentCount: 1),
+        ])
+        #expect(report.currencyAmount == 125)
+        #expect(report.currencyPaymentCount == 4)
         #expect(report.uniquePaymentDayCount == 2)
-        #expect(report.kindTotals == snapshot.kindTotals(for: snapshot.items, currency: .cny))
-        #expect(report.subscriptionTotals.map(\.amount) == [30, 5])
-        #expect(report.subscriptionTotals.first?.category == .tools)
-        #expect(report.subscriptionTotals.last?.category == .media)
-        #expect(report.dailyTotals == snapshot.dailyTotals(year: 2026, currency: .cny))
-        #expect(report.monthlyTotals[3] == PaymentMonthTotal(month: 4, amount: 35, paymentCount: 3))
+        #expect(report.kindTotals == [
+            PaymentKindTotal(kind: .initial, amount: 10, paymentCount: 1),
+            PaymentKindTotal(kind: .renewal, amount: 20, paymentCount: 1),
+            PaymentKindTotal(kind: .manual, amount: 95, paymentCount: 2),
+        ])
+        #expect(report.subscriptionTotals.map(\.amount) == [95, 30])
+        #expect(report.subscriptionTotals.first?.category == .media)
+        #expect(report.subscriptionTotals.first?.originalTotals == [
+            PaymentCurrencyTotal(currency: .cny, amount: 5, paymentCount: 1),
+            PaymentCurrencyTotal(currency: .usd, amount: 9, paymentCount: 1),
+        ])
+        #expect(report.subscriptionTotals.last?.category == .tools)
+        #expect(report.dailyTotals == [
+            PaymentDayTotal(date: firstDay, amount: 10, paymentCount: 1),
+            PaymentDayTotal(date: secondDay, amount: 115, paymentCount: 3),
+        ])
+        #expect(report.monthlyTotals[3] == PaymentMonthTotal(month: 4, amount: 125, paymentCount: 4))
 
-        let all = snapshot.report(year: nil, preferredCurrency: .cny)
-        #expect(all.yearlyTotals == [PaymentYearTotal(year: 2026, amount: 35, paymentCount: 3)])
+        let all = try snapshot.report(
+            year: nil,
+            baseCurrency: .cny,
+            exchangeRateQuote: quote
+        )
+        #expect(all.yearlyTotals == [PaymentYearTotal(year: 2026, amount: 125, paymentCount: 4)])
         #expect(all.monthGroups.map(\.month) == [CalendarMonth(year: 2026, month: 4)])
         #expect(all.monthGroups[0].items.map(\.paymentDate) == all.monthGroups[0].items.map(\.paymentDate).sorted(by: >))
         let firstGroup = try #require(all.monthGroups.first)
@@ -181,7 +205,7 @@ struct PaymentActivityAnalyticsTests {
         let options = Set(all.monthGroups.map(\.month) + [currentMonth])
         #expect(options.contains(currentMonth))
         #expect(all.monthGroups.first { $0.month == currentMonth } == nil)
-        let previousYear = PaymentActivitySnapshot(
+        let previousYear = try PaymentActivitySnapshot(
             items: snapshot.items + [
                 PaymentActivityItem(
                     payment: payment(
@@ -194,9 +218,36 @@ struct PaymentActivityAnalyticsTests {
                 )
             ],
             invalidRecordCount: 0
-        ).report(year: 2026, preferredCurrency: .cny)
+        ).report(
+            year: 2026,
+            baseCurrency: .cny,
+            exchangeRateQuote: quote
+        )
         #expect(previousYear.previousYearAmount == 7)
     }
+    @Test func reportRejectsMissingExchangeRateInsteadOfDroppingForeignPayments() throws {
+        let service = subscription(id: UUID(), name: "USD", category: .tools)
+        let snapshot = PaymentActivitySnapshot(
+            subscriptions: [service],
+            payments: SubscriptionHistoryLoadResult(
+                items: [payment(
+                    subscriptionID: service.id,
+                    date: try LocalDate(iso8601Text: "2026-04-01"),
+                    money: Money(minorUnits: 1_000, currency: .usd)
+                )],
+                invalidRecordIDs: []
+            )
+        )
+
+        #expect(throws: (any Error).self) {
+            try snapshot.report(
+                year: 2026,
+                baseCurrency: .cny,
+                exchangeRateQuote: exchangeRateQuote()
+            )
+        }
+    }
+
 
     @Test func automaticRenewalForecastIsCachedAndSeparatedFromActualPayments() throws {
         let referenceDate = try LocalDate(iso8601Text: "2026-11-24")
@@ -230,7 +281,11 @@ struct PaymentActivityAnalyticsTests {
             payments: SubscriptionHistoryLoadResult(items: [], invalidRecordIDs: []),
             referenceDate: referenceDate
         )
-        let report = snapshot.report(year: 2026, preferredCurrency: .cny)
+        let report = try snapshot.report(
+            year: 2026,
+            baseCurrency: .cny,
+            exchangeRateQuote: exchangeRateQuote()
+        )
 
         #expect(report.items.isEmpty)
         #expect(report.currencyAmount == 0)
@@ -271,12 +326,15 @@ struct PaymentActivityAnalyticsTests {
             referenceDate: referenceDate
         )
 
-        let report = snapshot.report(year: 2026, preferredCurrency: nil)
+        let report = try snapshot.report(
+            year: 2026,
+            baseCurrency: .cny,
+            exchangeRateQuote: exchangeRateQuote(rates: [.cny: 1, .usd: Decimal(1) / 5])
+        )
 
-        #expect(report.availableCurrencies == [.usd])
-        #expect(report.currency == .usd)
+        #expect(report.currency == .cny)
         #expect(report.currencyTotals.isEmpty)
-        #expect(report.projectedMonthlyTotals[11].amount == 10)
+        #expect(report.projectedMonthlyTotals[11].amount == 50)
     }
 
     @Test func heatmapPrecomputesCellsLevelsAndForecastsOnce() throws {
@@ -305,7 +363,11 @@ struct PaymentActivityAnalyticsTests {
             referenceDate: referenceDate
         )
 
-        let report = snapshot.report(year: 2026, preferredCurrency: .cny)
+        let report = try snapshot.report(
+            year: 2026,
+            baseCurrency: .cny,
+            exchangeRateQuote: exchangeRateQuote()
+        )
         let heatmap = try #require(report.heatmap)
         let paidCell = try #require(heatmap.cells.first { $0.date == paymentDate })
         let renewalCell = try #require(heatmap.cells.first { $0.date == renewalDate })
@@ -321,6 +383,19 @@ struct PaymentActivityAnalyticsTests {
         #expect(snapshot.renewalForecasts(on: renewalCell.date).count == 1)
     }
 
+
+    private func exchangeRateQuote(
+        baseCurrency: CurrencyCode = .cny,
+        rates: [CurrencyCode: Decimal] = [.cny: 1]
+    ) -> ExchangeRateQuote {
+        ExchangeRateQuote(
+            baseCurrency: baseCurrency,
+            date: "2026-11-29",
+            ratesPerBaseUnit: rates,
+            isStale: false,
+            source: .frankfurter
+        )
+    }
 
     private func subscription(
         id: UUID,

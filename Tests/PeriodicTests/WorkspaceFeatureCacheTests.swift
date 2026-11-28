@@ -35,17 +35,22 @@ struct WorkspaceFeatureCacheTests {
         await feature.load(using: services, force: true)
         #expect(feature.snapshot.items.count == history.payments.count)
 
-        let report = await feature.report(
-            year: LocalDate.today.year,
-            preferredCurrency: nil
+        let reportYear = LocalDate.today.year
+        let currencies = feature.snapshot.reportCurrencies(year: reportYear).union([.cny])
+        let quote = ExchangeRateQuote(
+            baseCurrency: .cny,
+            date: LocalDate.today.displayText,
+            ratesPerBaseUnit: Dictionary(uniqueKeysWithValues: currencies.map { ($0, Decimal(1)) }),
+            isStale: false,
+            source: .frankfurter
+        )
+        let report = try await feature.report(
+            year: reportYear,
+            baseCurrency: .cny,
+            exchangeRateQuote: quote
         )
         #expect(report.items.count <= feature.snapshot.items.count)
-        #expect(
-            feature.cachedReport(
-                year: LocalDate.today.year,
-                preferredCurrency: nil
-            ) != nil
-        )
+        #expect(feature.cachedReport(year: reportYear, baseCurrency: .cny) != nil)
     }
 
     @Test func paymentActivityCacheInvalidatesWhenReferenceDateChanges() async throws {

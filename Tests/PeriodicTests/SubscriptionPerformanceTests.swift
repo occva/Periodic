@@ -37,6 +37,15 @@ final class SubscriptionPerformanceTests: XCTestCase {
             invalidRecordCount: 0,
             referenceDate: referenceDate
         )
+        let quote = ExchangeRateQuote(
+            baseCurrency: .cny,
+            date: referenceDate.displayText,
+            ratesPerBaseUnit: Dictionary(
+                uniqueKeysWithValues: CurrencyCode.allCases.map { ($0, Decimal(1)) }
+            ),
+            isStale: false,
+            source: .frankfurter
+        )
         var reportItemCount = 0
         var heatmapCellCount = 0
 
@@ -46,12 +55,13 @@ final class SubscriptionPerformanceTests: XCTestCase {
             metrics: [XCTClockMetric(), XCTCPUMetric(), XCTMemoryMetric()],
             options: options
         ) {
-            let report = snapshot.report(
+            let report = try? snapshot.report(
                 year: referenceDate.year,
-                preferredCurrency: .cny
+                baseCurrency: .cny,
+                exchangeRateQuote: quote
             )
-            reportItemCount = report.items.count
-            heatmapCellCount = report.heatmap?.cells.count ?? 0
+            reportItemCount = report?.items.count ?? 0
+            heatmapCellCount = report?.heatmap?.cells.count ?? 0
         }
 
         XCTAssertGreaterThan(reportItemCount, 0)
