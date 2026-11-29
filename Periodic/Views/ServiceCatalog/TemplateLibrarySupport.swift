@@ -69,6 +69,7 @@ extension ServiceCategory {
         switch self {
         case .workStudy: "briefcase"
         case .tools: "wrench.and.screwdriver"
+        case .vps: "server.rack"
         case .media: "play.rectangle"
         case .household: "house"
         case .communication: "antenna.radiowaves.left.and.right"

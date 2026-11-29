@@ -1563,6 +1563,7 @@ private struct ReportTreemap: View {
         switch category {
         case .workStudy: .blue
         case .tools: .indigo
+        case .vps: .teal
         case .media: .purple
         case .household: .orange
         case .communication: .cyan
@@ -1575,6 +1576,7 @@ private struct ReportTreemap: View {
         switch category {
         case .workStudy: "book.closed"
         case .tools: "wrench.and.screwdriver"
+        case .vps: "server.rack"
         case .media: "play.rectangle"
         case .household: "house"
         case .communication: "message"

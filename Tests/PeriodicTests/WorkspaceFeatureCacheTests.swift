@@ -140,4 +140,22 @@ struct WorkspaceFeatureCacheTests {
         #expect(feature.userTemplates.map(\.name) == ["Cached Template"])
         #expect(feature.sortedTemplates.contains { $0.name == "Cached Template" })
     }
+
+    @Test func templateLibrarySortsVPSProvidersAlphabetically() async {
+        let services = AppServices(inMemory: true)
+        let feature = services.templateLibrary
+
+        await feature.load(using: services)
+
+        let vpsNames = feature.sortedTemplates
+            .filter { $0.category == .vps }
+            .map(\.name)
+        #expect(vpsNames == [
+            "Akamai Cloud", "阿里云", "AWS", "BandwagonHost", "CloudCone", "Cloudnium",
+            "Contabo", "DigitalOcean", "DMIT", "Gcore", "Google Cloud", "Hetzner",
+            "HostHatch", "Hostwinds", "华为云", "IBM Cloud", "IONOS", "LOCVPS",
+            "Microsoft Azure", "netcup", "Oracle Cloud", "OVHcloud", "PPFlight",
+            "RackNerd", "RAKsmart", "Scaleway", "腾讯云", "VMISS", "Vultr", "Zouter",
+        ])
+    }
 }

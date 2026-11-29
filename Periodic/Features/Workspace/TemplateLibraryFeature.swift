@@ -138,9 +138,22 @@ final class TemplateLibraryFeature {
         _ lhs: ServiceTemplateDTO,
         _ rhs: ServiceTemplateDTO
     ) -> Bool {
-        if lhs.name != rhs.name {
-            return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
+        let lhsSortName = templateSortName(for: lhs)
+        let rhsSortName = templateSortName(for: rhs)
+        if lhsSortName != rhsSortName {
+            return lhsSortName.localizedStandardCompare(rhsSortName) == .orderedAscending
         }
         return lhs.id < rhs.id
+    }
+
+    private static func templateSortName(for template: ServiceTemplateDTO) -> String {
+        guard template.category == .vps,
+              template.name.unicodeScalars.first.map({ $0.value > 127 }) == true,
+              let englishAlias = template.aliases.first(where: { alias in
+                  alias.unicodeScalars.first.map({ $0.value < 128 }) == true
+              }) else {
+            return template.name
+        }
+        return englishAlias
     }
 }

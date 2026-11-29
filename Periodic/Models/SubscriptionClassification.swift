@@ -43,6 +43,7 @@ enum BillingCycle: Int, CaseIterable, Identifiable, Codable, Sendable {
 enum ServiceCategory: String, CaseIterable, Identifiable, Codable, Sendable {
     case workStudy
     case tools
+    case vps
     case media
     case household
     case communication
@@ -54,6 +55,7 @@ enum ServiceCategory: String, CaseIterable, Identifiable, Codable, Sendable {
         switch self {
         case .workStudy: AppLocalization.string("工作学习")
         case .tools: AppLocalization.string("工具产品")
+        case .vps: AppLocalization.string("VPS")
         case .media: AppLocalization.string("影音娱乐")
         case .household: AppLocalization.string("家庭日常")
         case .communication: AppLocalization.string("通讯服务")

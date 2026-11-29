@@ -91,8 +91,8 @@ struct SubscriptionDomainTests {
     @Test func builtinCatalogContainsOnlyTemplatesWithBundledIcons() throws {
         let catalog = try BuiltinTemplateCatalog.load()
 
-        #expect(catalog.version == "2.4.0")
-        #expect(catalog.templates.count == 138)
+        #expect(catalog.version == "2.7.0")
+        #expect(catalog.templates.count == 168)
         #expect(catalog.templates.allSatisfy { $0.iconResourceName != nil })
         #expect(Set(catalog.templates.map(\.key)).count == catalog.templates.count)
         #expect(
@@ -116,6 +116,19 @@ struct SubscriptionDomainTests {
         #expect(categoriesByKey[.builtin("builtin.pinduoduo")] == .household)
         #expect(categoriesByKey[.builtin("builtin.weread")] == .workStudy)
         #expect(categoriesByKey[.builtin("builtin.1688-plus")] == .household)
+        #expect(ServiceCategory.allCases[2] == .vps)
+        #expect(ServiceCategory.vps.title == "VPS")
+        let vpsKeys = [
+            "vmiss", "dmit", "ppflight", "cloudnium", "raksmart", "zouter",
+            "alibaba-cloud", "tencent-cloud", "huawei-cloud", "google-cloud", "oracle-cloud",
+            "microsoft-azure", "aws", "hetzner", "ibm-cloud", "ionos", "ovhcloud",
+            "scaleway", "netcup", "gcore", "vultr", "digitalocean", "akamai-cloud",
+            "bandwagonhost", "hostwinds", "racknerd", "cloudcone", "contabo", "hosthatch", "locvps",
+        ]
+        #expect(catalog.templates.filter { $0.category == .vps }.count == vpsKeys.count)
+        for key in vpsKeys {
+            #expect(categoriesByKey[.builtin("builtin.\(key)")] == .vps)
+        }
 
         let lifetimeTemplate = try #require(catalog.templates.first {
             $0.key == .builtin("builtin.bu-bei-dan-ci")
