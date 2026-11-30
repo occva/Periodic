@@ -282,7 +282,6 @@ private struct PaymentEventTimelineTrack: View {
     ) -> some View {
         return PaymentTimelineEventButton(
             placement: placement,
-            isPast: placement.event.date < referenceDate,
             isHovered: hoveredEventID == placement.id,
             onHoverChange: { isHovered in
                 if isHovered {
@@ -374,7 +373,6 @@ private struct PaymentEventTimelineTrack: View {
 
 private struct PaymentTimelineEventButton: View {
     let placement: PaymentTimelinePlacement
-    let isPast: Bool
     let isHovered: Bool
     let onHoverChange: (Bool) -> Void
     let onFrameChange: (CGRect) -> Void
@@ -406,7 +404,7 @@ private struct PaymentTimelineEventButton: View {
                     size: PaymentEventTimelineLayout.iconWidth
                 )
                 .saturation(placement.event.kind == .projectedRenewal ? 0 : 1)
-                .opacity(placement.event.kind == .projectedRenewal ? 0.46 : isPast ? 0.55 : 1)
+                .opacity(placement.event.kind == .projectedRenewal ? 0.46 : 1)
                 .background(.background, in: .rect(cornerRadius: 7))
                 .overlay {
                     RoundedRectangle(cornerRadius: 7)

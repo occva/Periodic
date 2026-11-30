@@ -30,7 +30,7 @@ struct PeriodicApp: App {
                 .modifier(LocalizationModifier())
                 .modifier(CurrencyDisplayModifier())
         }
-        .defaultSize(width: 1280, height: 800)
+        .defaultSize(width: 1200, height: 880)
         .windowResizability(.contentMinSize)
         .commands {
             AppCommands(updates: updates)
