@@ -26,6 +26,44 @@ struct OverviewView: View {
         let selected = OverviewColumnPreferences.visibleColumns(from: visibleColumnsRaw)
         return OverviewTextColumn.allCases.filter(selected.contains)
     }
+
+    private func childSubscriptions(
+        for item: SubscriptionListItem,
+        subscriptionsByID: [UUID: SubscriptionDTO]
+    ) -> [SubscriptionDTO] {
+        (item.associations?.childSubscriptionIDs ?? []).compactMap { subscriptionsByID[$0] }
+    }
+
+    private var showsChildIcons: Bool {
+        !session.hasOverviewPresentationChanges
+            && sortOption == .remainingDaysDescending
+    }
+
+    @ViewBuilder
+    private func compactRelationshipIcons(for children: [SubscriptionDTO]) -> some View {
+        let visibleChildren = Array(children.prefix(4))
+        let hiddenCount = children.count - visibleChildren.count
+
+        if !visibleChildren.isEmpty {
+            HStack(spacing: 3) {
+                ForEach(visibleChildren) { child in
+                    ServiceIconView(
+                        iconResourceName: child.iconResourceName,
+                        iconURLString: child.iconURLString,
+                        fallbackSeed: child.name,
+                        size: 16
+                    )
+                    .help(child.name)
+                }
+                if hiddenCount > 0 {
+                    Text("+\(hiddenCount)")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+
     var body: some View {
         Group {
             if session.isLoading, !session.hasLoadedSubscriptions {
@@ -88,9 +126,15 @@ struct OverviewView: View {
     }
 
     private var table: some View {
-        ZStack {
+        let subscriptionsByID = Dictionary(
+            uniqueKeysWithValues: session.subscriptions.map { ($0.id, $0) }
+        )
+        return ZStack {
             Table(of: SubscriptionListItem.self, selection: $selection) {
                 TableColumn("服务名称") { item in
+                    let children = showsChildIcons
+                        ? childSubscriptions(for: item, subscriptionsByID: subscriptionsByID)
+                        : []
                     Button {
                         session.presentDetails(for: item.id)
                     } label: {
@@ -103,8 +147,18 @@ struct OverviewView: View {
                             )
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(item.name)
-                                if let sharing = item.sharing {
-                                    Text(sharing.summary).font(.caption).foregroundStyle(.secondary)
+                                if item.sharing != nil || !children.isEmpty {
+                                    HStack(spacing: 8) {
+                                        if let sharing = item.sharing {
+                                            Text(sharing.summary)
+                                                .font(.caption)
+                                                .foregroundStyle(.secondary)
+                                        }
+                                        if !children.isEmpty {
+                                            compactRelationshipIcons(for: children)
+                                        }
+                                    }
+                                    .frame(height: 16)
                                 }
                             }
                         }

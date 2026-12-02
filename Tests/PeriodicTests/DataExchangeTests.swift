@@ -905,6 +905,121 @@ struct DataExchangeTests {
         #expect(!FileManager.default.fileExists(atPath: storedImage.path))
     }
 
+    @Test func dataPackageRoundTripsParentChildRelationships() throws {
+        var snapshot = makeSnapshot()
+        let source = try #require(snapshot.subscriptions.first)
+        let childID = UUID()
+        snapshot.subscriptions = [
+            packageSubscription(
+                copying: source,
+                associations: try SubscriptionAssociationPlan(childSubscriptionIDs: [childID])
+            ),
+            packageSubscription(copying: source, id: childID, name: "Child"),
+        ]
+
+        let encoded = try DataPackageCodec.encode(snapshot: snapshot, assets: [:])
+        let decoded = try DataPackageCodec.decode(
+            fileWrapper: DataPackageCodec.fileWrapper(for: encoded)
+        ).snapshot
+
+        #expect(decoded.subscriptions == snapshot.subscriptions)
+        #expect(decoded.subscriptions.first?.associations?.childSubscriptionIDs == [childID])
+    }
+
+    @Test func dataPackageRejectsDanglingNestedAndCyclicRelationships() throws {
+        let source = try #require(makeSnapshot().subscriptions.first)
+        let firstID = source.id
+        let secondID = UUID()
+        let thirdID = UUID()
+
+        var dangling = makeSnapshot()
+        dangling.periods = []
+        dangling.payments = []
+        dangling.subscriptions = [packageSubscription(
+            copying: source,
+            associations: try SubscriptionAssociationPlan(childSubscriptionIDs: [UUID()])
+        )]
+        #expect(throws: SubscriptionAssociationError.invalidAssociation) {
+            try DataPackageCodec.encode(snapshot: dangling, assets: [:])
+        }
+
+        var nested = makeSnapshot()
+        nested.periods = []
+        nested.payments = []
+        nested.subscriptions = [
+            packageSubscription(
+                copying: source,
+                associations: try SubscriptionAssociationPlan(childSubscriptionIDs: [secondID])
+            ),
+            packageSubscription(
+                copying: source,
+                id: secondID,
+                name: "Second",
+                associations: try SubscriptionAssociationPlan(childSubscriptionIDs: [thirdID])
+            ),
+            packageSubscription(copying: source, id: thirdID, name: "Third"),
+        ]
+        #expect(throws: SubscriptionAssociationError.invalidAssociation) {
+            try DataPackageCodec.encode(snapshot: nested, assets: [:])
+        }
+
+        var cyclic = makeSnapshot()
+        cyclic.periods = []
+        cyclic.payments = []
+        cyclic.subscriptions = [
+            packageSubscription(
+                copying: source,
+                associations: try SubscriptionAssociationPlan(childSubscriptionIDs: [secondID])
+            ),
+            packageSubscription(
+                copying: source,
+                id: secondID,
+                name: "Second",
+                associations: try SubscriptionAssociationPlan(childSubscriptionIDs: [firstID])
+            ),
+        ]
+        #expect(throws: SubscriptionAssociationError.invalidAssociation) {
+            try DataPackageCodec.encode(snapshot: cyclic, assets: [:])
+        }
+    }
+
+    private func packageSubscription(
+        copying source: DataPackageSubscription,
+        id: UUID? = nil,
+        name: String? = nil,
+        associations: SubscriptionAssociationPlan? = nil
+    ) -> DataPackageSubscription {
+        DataPackageSubscription(
+            recordVersion: source.recordVersion,
+            id: id ?? source.id,
+            name: name ?? source.name,
+            symbolName: source.symbolName,
+            iconResourceName: source.iconResourceName,
+            iconAssetID: source.iconAssetID,
+            category: source.category,
+            managementState: source.managementState,
+            billingKind: source.billingKind,
+            periodStart: source.periodStart,
+            expiry: source.expiry,
+            cycleMonths: source.cycleMonths,
+            amountMinor: source.amountMinor,
+            currency: source.currency,
+            currencyScale: source.currencyScale,
+            note: source.note,
+            reminderEnabled: source.reminderEnabled,
+            reminderAdvanceDays: source.reminderAdvanceDays,
+            reminderMinuteOfDay: source.reminderMinuteOfDay,
+            automaticallyRenews: source.automaticallyRenews,
+            revision: source.revision,
+            createdAt: source.createdAt,
+            updatedAt: source.updatedAt,
+            accountLabel: source.accountLabel,
+            managementURL: source.managementURL,
+            associations: associations,
+            sharing: source.sharing
+        )
+    }
+
     private func makeSnapshot(
         reminderAdvanceDays: [Int]? = [7, 3, 1, 0],
         reminderMinuteOfDay: Int? = 9 * 60

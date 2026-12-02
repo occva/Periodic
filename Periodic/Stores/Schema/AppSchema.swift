@@ -360,6 +360,14 @@ enum AppSchemaV7: VersionedSchema {
     }
 }
 
+enum AppSchemaV8: VersionedSchema {
+    static var versionIdentifier: Schema.Version { Schema.Version(8, 0, 0) }
+
+    static var models: [any PersistentModel.Type] {
+        AppSchemaV7.models + [SubscriptionAssociationRecord.self]
+    }
+}
+
 @Model
 final class DatasetMetadataRecord {
     static let singletonID = "primary"
@@ -417,6 +425,7 @@ enum AppSchemaMigrationPlan: SchemaMigrationPlan {
             AppSchemaV5.self,
             AppSchemaV6.self,
             AppSchemaV7.self,
+            AppSchemaV8.self,
         ]
     }
 
@@ -433,6 +442,7 @@ enum AppSchemaMigrationPlan: SchemaMigrationPlan {
             ),
             .lightweight(fromVersion: AppSchemaV5.self, toVersion: AppSchemaV6.self),
             .lightweight(fromVersion: AppSchemaV6.self, toVersion: AppSchemaV7.self),
+            .lightweight(fromVersion: AppSchemaV7.self, toVersion: AppSchemaV8.self),
         ]
     }
 

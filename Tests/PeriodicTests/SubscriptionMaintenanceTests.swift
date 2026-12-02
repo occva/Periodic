@@ -197,12 +197,75 @@ struct SubscriptionMaintenanceTests {
     }
 
     @Test func appSchemaHasExplicitVersionsAndMigration() {
-        let schema = Schema(versionedSchema: AppSchemaV7.self)
+        let schema = Schema(versionedSchema: AppSchemaV8.self)
 
-        #expect(schema.version == Schema.Version(7, 0, 0))
-        #expect(schema.entities.count == AppSchemaV7.models.count)
-        #expect(AppSchemaMigrationPlan.schemas.count == 7)
-        #expect(AppSchemaMigrationPlan.stages.count == 6)
+        #expect(schema.version == Schema.Version(8, 0, 0))
+        #expect(schema.entities.count == AppSchemaV8.models.count)
+        #expect(AppSchemaMigrationPlan.schemas.count == 8)
+        #expect(AppSchemaMigrationPlan.stages.count == 7)
+    }
+
+    @MainActor
+    @Test func versionSevenStoreMigratesToVersionEightWithoutDataLoss() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        let storeURL = directory.appending(path: "Periodic.store")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let input = try makeInput(name: "V7 Subscription")
+        let periodID = UUID()
+        let paymentID = UUID()
+        let sharingData = Data("v7-sharing".utf8)
+        let start = try LocalDate(iso8601Text: "2026-11-01")
+        let end = try LocalDate(iso8601Text: "2026-11-30")
+
+        do {
+            let legacyContainer = try PersistenceController(storeURL: storeURL).makeContainer(
+                schema: Schema(versionedSchema: AppSchemaV7.self)
+            )
+            let context = ModelContext(legacyContainer)
+            context.insert(SubscriptionRecord(input: input))
+            context.insert(SubscriptionPeriodRecord(input: SubscriptionPeriodCreateInput(
+                id: periodID,
+                subscriptionID: input.id,
+                billingKind: .recurring,
+                cycleMonths: 1,
+                start: start,
+                end: end,
+                money: input.money
+            )))
+            context.insert(SubscriptionPaymentRecord(input: SubscriptionPaymentCreateInput(
+                id: paymentID,
+                subscriptionID: input.id,
+                periodRecordID: periodID,
+                kind: .manual,
+                paymentDate: start,
+                money: input.money,
+                periodStart: start,
+                periodEnd: end,
+                note: "V7 payment",
+                attachmentReferences: []
+            )))
+            context.insert(SubscriptionSharingRecord(
+                subscriptionID: input.id,
+                periodID: nil,
+                planData: sharingData
+            ))
+            context.insert(DatasetMetadataRecord(revision: 42))
+            try context.save()
+        }
+
+        let migratedContainer = try PersistenceController(storeURL: storeURL).makeContainer(
+            schema: Schema(versionedSchema: AppSchemaV8.self),
+            migrationPlan: AppSchemaMigrationPlan.self
+        )
+        let context = ModelContext(migratedContainer)
+
+        #expect(try context.fetch(FetchDescriptor<SubscriptionRecord>()).map(\.id) == [input.id])
+        #expect(try context.fetch(FetchDescriptor<SubscriptionPeriodRecord>()).map(\.id) == [periodID])
+        #expect(try context.fetch(FetchDescriptor<SubscriptionPaymentRecord>()).map(\.id) == [paymentID])
+        #expect(try context.fetch(FetchDescriptor<SubscriptionSharingRecord>()).map(\.planData) == [sharingData])
+        #expect(try context.fetch(FetchDescriptor<DatasetMetadataRecord>()).first?.revision == 42)
+        #expect(try context.fetch(FetchDescriptor<SubscriptionAssociationRecord>()).isEmpty)
     }
 
     @MainActor

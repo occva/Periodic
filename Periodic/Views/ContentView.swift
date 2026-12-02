@@ -107,7 +107,8 @@ struct ContentView: View {
             SubscriptionEditorView(
                 subscription: existing,
                 duplicate: duplicate,
-                preset: existing == nil ? session.subscriptionEditorPreset : nil
+                preset: existing == nil ? session.subscriptionEditorPreset : nil,
+                availableSubscriptions: session.subscriptions
             ) { input, historyPolicy in
                 if let existing {
                     try await services.subscriptionMutations.update(
@@ -135,11 +136,19 @@ struct ContentView: View {
             if let subscription = session.detailSubscription {
                 SubscriptionDetailView(
                     subscription: subscription,
+                    availableSubscriptions: session.subscriptions,
                     onEditSubscription: {
                         session.dismissDetails()
                         Task { @MainActor in
                             await Task.yield()
                             session.presentEditor(for: subscription.id)
+                        }
+                    },
+                    onOpenSubscription: { id in
+                        session.dismissDetails()
+                        Task { @MainActor in
+                            await Task.yield()
+                            session.presentDetails(for: id)
                         }
                     },
                     loadDetail: { id in

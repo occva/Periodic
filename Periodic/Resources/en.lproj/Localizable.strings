@@ -864,3 +864,28 @@
 "实际付款" = "Actual Payment";
 "预计自动续费" = "Expected Auto-Renewal";
 "回到今天" = "Back to Today";
+
+/* Subscription associations */
+"关联服务" = "Related Services";
+"主订阅" = "Parent Subscription";
+"子订阅" = "Child Subscriptions";
+"查看 %@ 详情" = "View %@ Details";
+"点击复制账号标识" = "Click to copy the account label";
+"复制账号标识 %@" = "Copy account label %@";
+"打开管理网址 %@" = "Open management URL %@";
+"选择子订阅" = "Select Child Subscriptions";
+"已选择 %d 个子订阅" = "%d child subscriptions selected";
+"更多" = "More";
+"收起更多信息" = "Collapse more information";
+"展开更多信息" = "Expand more information";
+"账号标识" = "Account Label";
+"邮箱、手机号或工作号" = "Email, phone, or work account";
+"管理网址（HTTPS）" = "Management URL (HTTPS)";
+"搜索订阅" = "Search subscriptions";
+"暂无可关联订阅" = "No Subscriptions Available";
+"可以从左下角新建一条订阅" = "Create a subscription from the lower-left corner.";
+"已选择 %d 项" = "%d selected";
+"完成" = "Done";
+"子订阅列表无效，请重新选择后再试。" = "The child subscription list is invalid. Select the subscriptions again and retry.";
+"管理网址无效。仅支持包含有效主机名且不含账号凭据的 HTTPS 地址。" = "The management URL is invalid. Use an HTTPS address with a valid host name and no embedded credentials.";
+"父子订阅关系无效，请检查是否存在重复、循环、嵌套或已删除的订阅。" = "The parent-child relationship is invalid. Check for duplicates, cycles, nesting, or deleted subscriptions.";

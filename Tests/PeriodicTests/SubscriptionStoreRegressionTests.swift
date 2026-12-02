@@ -320,7 +320,7 @@ struct SubscriptionStoreRegressionTests {
 
     private func makeFixture() throws -> Fixture {
         let container = try PersistenceController().makeContainer(
-            schema: Schema(versionedSchema: AppSchemaV7.self), inMemory: true
+            schema: Schema(versionedSchema: AppSchemaV8.self), inMemory: true
         )
         container.mainContext.insert(DatasetMetadataRecord(revision: 41))
         try container.mainContext.save()

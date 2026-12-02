@@ -21,10 +21,30 @@ actor DataExchangeStore: ModelActor {
         SubscriptionSharingPersistence(context: modelContext)
     }
 
+    private var associationPersistence: SubscriptionAssociationPersistence {
+        SubscriptionAssociationPersistence(context: modelContext)
+    }
+
     func snapshot() throws -> DataPackageSnapshot {
         let sharingPlans = try sharingPersistence.plansByOwnerKey()
+        let associationResult = try associationPersistence.loadCurrentPlans()
+        let subscriptionRecords = try modelContext.fetch(FetchDescriptor<SubscriptionRecord>())
+        let knownSubscriptionIDs = Set(subscriptionRecords.map(\.id))
+        guard associationResult.invalidSubscriptionIDs.isEmpty,
+              associationResult.recordSubscriptionIDs.isSubset(of: knownSubscriptionIDs) else {
+            throw DataExchangeError.invalidRecord("父子订阅或访问元数据损坏")
+        }
+        do {
+            try SubscriptionAssociationGraph.validate(
+                plansByParentID: associationResult.plansBySubscriptionID,
+                knownSubscriptionIDs: knownSubscriptionIDs
+            )
+        } catch {
+            throw DataExchangeError.invalidRecord("父子订阅关系图损坏")
+        }
         let paymentAttachmentReferences = try paymentAttachmentReferencesByPaymentID()
-        let subscriptions = try modelContext.fetch(FetchDescriptor<SubscriptionRecord>())
+        let periodRecords = try modelContext.fetch(FetchDescriptor<SubscriptionPeriodRecord>())
+        let subscriptions = try subscriptionRecords
             .map { record in
                 DataPackageSubscription(
                     recordVersion: 1,
@@ -52,12 +72,15 @@ actor DataExchangeStore: ModelActor {
                     revision: record.revision,
                     createdAt: record.createdAt,
                     updatedAt: record.updatedAt,
+                    accountLabel: associationResult.accountLabelsBySubscriptionID[record.id],
+                    managementURL: associationResult.managementURLsBySubscriptionID[record.id],
+                    associations: associationResult.plansBySubscriptionID[record.id],
                     sharing: sharingPlans[SubscriptionSharingRecord.key(subscriptionID: record.id)]
                 )
             }
             .sorted { $0.id.uuidString < $1.id.uuidString }
 
-        let periods = try modelContext.fetch(FetchDescriptor<SubscriptionPeriodRecord>())
+        let periods = try periodRecords
             .map { record in
                 DataPackagePeriod(
                     recordVersion: 1,
@@ -256,6 +279,12 @@ actor DataExchangeStore: ModelActor {
         for value in imported.subscriptions {
             try value.sharing?.validate(myMoney: Money(minorUnits: value.amountMinor, currency: value.currency))
         }
+        try SubscriptionAssociationGraph.validate(
+            plansByParentID: Dictionary(uniqueKeysWithValues: imported.subscriptions.compactMap { subscription in
+                subscription.associations.map { (subscription.id, $0) }
+            }),
+            knownSubscriptionIDs: Set(imported.subscriptions.map(\.id))
+        )
         for value in imported.periods {
             let money = try periodMoney(value)
             if let sharing = value.sharing {
@@ -272,6 +301,19 @@ actor DataExchangeStore: ModelActor {
             ).validatedCategories()
             let localCategoriesByID = Dictionary(uniqueKeysWithValues: local.categories.map { ($0.id, $0) })
             let localSubscriptionsByID = Dictionary(uniqueKeysWithValues: local.subscriptions.map { ($0.id, $0) })
+            var mergedSubscriptionsByID = localSubscriptionsByID
+            for incoming in imported.subscriptions {
+                if mergedSubscriptionsByID[incoming.id] == nil
+                    || conflictResolution == .useImported {
+                    mergedSubscriptionsByID[incoming.id] = incoming
+                }
+            }
+            try SubscriptionAssociationGraph.validate(
+                plansByParentID: Dictionary(uniqueKeysWithValues: mergedSubscriptionsByID.values.compactMap { subscription in
+                    subscription.associations.map { (subscription.id, $0) }
+                }),
+                knownSubscriptionIDs: Set(mergedSubscriptionsByID.keys)
+            )
             let localPeriodsByID = Dictionary(uniqueKeysWithValues: local.periods.map { ($0.id, $0) })
             let localPaymentsByID = Dictionary(uniqueKeysWithValues: local.payments.map { ($0.id, $0) })
             let localTemplatesByID = Dictionary(uniqueKeysWithValues: local.templates.map { ($0.id, $0) })
@@ -492,6 +534,12 @@ actor DataExchangeStore: ModelActor {
             value.sharing,
             subscriptionID: value.id,
             myMoney: Money(minorUnits: value.amountMinor, currency: value.currency)
+        )
+        try associationPersistence.setCurrent(
+            value.associations,
+            subscriptionID: value.id,
+            accountLabel: value.accountLabel,
+            managementURL: value.managementURL
         )
         record.name = value.name
         record.symbolName = value.symbolName

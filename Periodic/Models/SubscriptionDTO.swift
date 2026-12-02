@@ -13,6 +13,9 @@ struct SubscriptionDTO: Identifiable, Hashable, Sendable {
     let expiry: LocalDate?
     let cycleMonths: Int?
     let money: Money
+    let accountLabel: String?
+    let managementURL: SubscriptionManagementURL?
+    let associations: SubscriptionAssociationPlan?
     let sharing: SubscriptionSharingPlan?
     let note: String
     let reminderEnabled: Bool
@@ -36,6 +39,9 @@ struct SubscriptionDTO: Identifiable, Hashable, Sendable {
         expiry: LocalDate?,
         cycleMonths: Int?,
         money: Money,
+        accountLabel: String? = nil,
+        managementURL: SubscriptionManagementURL? = nil,
+        associations: SubscriptionAssociationPlan? = nil,
         sharing: SubscriptionSharingPlan? = nil,
         note: String,
         reminderEnabled: Bool,
@@ -58,6 +64,9 @@ struct SubscriptionDTO: Identifiable, Hashable, Sendable {
         self.expiry = expiry
         self.cycleMonths = cycleMonths
         self.money = money
+        self.accountLabel = accountLabel?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+        self.managementURL = managementURL
+        self.associations = associations
         self.sharing = sharing
         self.note = note
         self.reminderEnabled = reminderEnabled
@@ -231,6 +240,9 @@ struct SubscriptionCreateInput: Sendable {
     let expiry: LocalDate?
     let cycleMonths: Int?
     let money: Money
+    let accountLabel: String?
+    let managementURL: SubscriptionManagementURL?
+    let associations: SubscriptionAssociationPlan?
     let sharing: SubscriptionSharingPlan?
     let note: String
     let reminderEnabled: Bool
@@ -251,6 +263,9 @@ struct SubscriptionCreateInput: Sendable {
         expiry: LocalDate?,
         cycleMonths: Int?,
         money: Money,
+        accountLabel: String? = nil,
+        managementURL: SubscriptionManagementURL? = nil,
+        associations: SubscriptionAssociationPlan? = nil,
         sharing: SubscriptionSharingPlan? = nil,
         note: String,
         reminderEnabled: Bool,
@@ -270,6 +285,9 @@ struct SubscriptionCreateInput: Sendable {
         self.periodStart = periodStart
         self.expiry = isRecurring ? expiry : nil
         self.cycleMonths = isRecurring ? cycleMonths : nil
+        self.accountLabel = accountLabel?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+        self.managementURL = managementURL
+        self.associations = associations
         self.money = money
         self.sharing = sharing
         self.note = note
@@ -327,5 +345,42 @@ extension SubscriptionCreateInput {
         if let sharing {
             try sharing.validate(myMoney: money)
         }
+        if let associations { try associations.validate() }
+    }
+}
+
+private extension String {
+    var nilIfEmpty: String? { isEmpty ? nil : self }
+}
+
+extension SubscriptionCreateInput {
+    func replacingAssociationMetadata(
+        accountLabel: String?,
+        managementURL: SubscriptionManagementURL?,
+        associations: SubscriptionAssociationPlan?
+    ) -> SubscriptionCreateInput {
+        SubscriptionCreateInput(
+            id: id,
+            name: name,
+            symbolName: symbolName,
+            iconResourceName: iconResourceName,
+            iconURLString: iconURLString,
+            category: category,
+            managementState: managementState,
+            billingKind: billingKind,
+            periodStart: periodStart,
+            expiry: expiry,
+            cycleMonths: cycleMonths,
+            money: money,
+            accountLabel: accountLabel,
+            managementURL: managementURL,
+            associations: associations,
+            sharing: sharing,
+            note: note,
+            reminderEnabled: reminderEnabled,
+            reminderAdvanceDays: reminderAdvanceDays,
+            reminderMinuteOfDay: reminderMinuteOfDay,
+            automaticallyRenews: automaticallyRenews
+        )
     }
 }

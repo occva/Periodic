@@ -65,7 +65,11 @@ extension MCPMutationCoordinator {
                 let retainedIcon = arguments.removeIcon == true ? nil : icon?.reference ?? (
                     arguments.iconResourceName == nil ? current.iconURLString : nil
                 )
-                let input = try makeSubscriptionInput(arguments, id: id, iconURLString: retainedIcon)
+                let input = try makeUpdatedSubscriptionInput(
+                    arguments,
+                    current: current,
+                    iconURLString: retainedIcon
+                )
                 let policy: SubscriptionUpdateHistoryPolicy = arguments.historyPolicy == "appendPeriodRecord"
                     ? .appendPeriodRecord : .currentOnly
                 try await services.subscriptionMutations.update(

@@ -35,6 +35,9 @@ struct MCPSubscriptionDTO: Codable, Sendable {
     let hasCustomIcon: Bool
     let iconResourceName: String?
     let revision: String
+    let accountLabel: String?
+    let managementURL: String?
+    let associations: SubscriptionAssociationPlan?
     let createdAt: Date
     let updatedAt: Date
 
@@ -58,6 +61,9 @@ struct MCPSubscriptionDTO: Codable, Sendable {
         automaticallyRenews = value.automaticallyRenews
         hasCustomIcon = value.iconURLString != nil
         iconResourceName = value.iconResourceName
+        accountLabel = policy.allows(.notesRead) ? value.accountLabel : nil
+        managementURL = policy.allows(.notesRead) ? value.managementURL?.rawValue : nil
+        associations = value.associations
         revision = String(value.revision)
         createdAt = value.createdAt
         updatedAt = value.updatedAt

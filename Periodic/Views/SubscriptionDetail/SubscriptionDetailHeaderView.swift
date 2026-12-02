@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 struct SubscriptionDetailHeaderView: View {
@@ -61,6 +62,12 @@ struct SubscriptionDetailHeaderView: View {
                 }
                 .font(.callout)
                 .foregroundStyle(.secondary)
+                if subscription.accountLabel != nil || subscription.managementURL != nil {
+                    SubscriptionAccessMetadataView(
+                        accountLabel: subscription.accountLabel,
+                        managementURL: subscription.managementURL
+                    )
+                }
             }
         }
     }
@@ -99,5 +106,36 @@ struct SubscriptionDetailHeaderView: View {
                     .foregroundStyle(.secondary)
             }
         }
+    }
+}
+
+struct SubscriptionAccessMetadataView: View {
+    let accountLabel: String?
+    let managementURL: SubscriptionManagementURL?
+
+    var body: some View {
+        HStack(spacing: 12) {
+            if let accountLabel {
+                Button {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(accountLabel, forType: .string)
+                } label: {
+                    Text(accountLabel)
+                        .lineLimit(1)
+                }
+                .buttonStyle(.plain)
+                .help(AppLocalization.string("点击复制账号标识"))
+                .accessibilityLabel(AppLocalization.format("复制账号标识 %@", accountLabel))
+            }
+
+            if let managementURL,
+               let url = managementURL.url {
+                Link(url.host ?? managementURL.rawValue, destination: url)
+                .help(managementURL.rawValue)
+                .accessibilityLabel(AppLocalization.format("打开管理网址 %@", managementURL.rawValue))
+            }
+        }
+        .font(.caption)
+        .foregroundStyle(.secondary)
     }
 }

@@ -24,10 +24,15 @@ enum DataPackageCodec {
     ) throws -> EncodedDataPackage {
         try validate(snapshot)
         try validateAssetClosure(snapshot: snapshot, assetIdentifiers: Set(assets.keys))
-        // Keep ordinary exports readable by V5 when no V6-only data would be lost.
-        let version = snapshot.periods.contains {
-            $0.amountMinor == nil || !($0.note ?? "").isEmpty
-        } ? DataPackageManifest.currentVersion : 5
+        // V7 carries account metadata and parent-child subscription relationships.
+        let hasV7Data = snapshot.subscriptions.contains {
+            $0.accountLabel != nil || $0.managementURL != nil || $0.associations != nil
+        }
+        let version = hasV7Data
+            ? DataPackageManifest.currentVersion
+            : snapshot.periods.contains { $0.amountMinor == nil || !($0.note ?? "").isEmpty }
+                ? 6
+                : 5
         let manifest = DataPackageManifest(
             format: DataPackageManifest.currentFormat,
             formatVersion: version,
@@ -119,6 +124,9 @@ enum DataPackageCodec {
         if manifest.formatVersion >= 6, manifest.minimumReaderVersion < 6 {
             throw DataExchangeError.invalidPackage("可空周期报价数据包的最低读取版本必须为 6")
         }
+        if manifest.formatVersion >= 7, manifest.minimumReaderVersion < 7 {
+            throw DataExchangeError.invalidPackage("组合订阅数据包的最低读取版本必须为 7")
+        }
         if manifest.formatVersion >= 2,
            (files["data/payments.jsonl"] == nil || manifest.tables.payments == nil) {
             throw DataExchangeError.invalidPackage("数据包缺少消费记录")
@@ -148,6 +156,12 @@ enum DataPackageCodec {
         }
         if manifest.formatVersion < 6, snapshot.periods.contains(where: { $0.amountMinor == nil }) {
             throw DataExchangeError.invalidPackage("可空周期报价需要 V6 数据包")
+        }
+        if manifest.formatVersion < 7,
+           snapshot.subscriptions.contains(where: {
+               $0.accountLabel != nil || $0.managementURL != nil || $0.associations != nil
+           }) {
+            throw DataExchangeError.invalidPackage("账号标识、管理网址和父子订阅数据需要 V7 数据包")
         }
         try validate(snapshot)
         guard manifest.includesSettings == (snapshot.settings != nil) else {
@@ -231,6 +245,12 @@ enum DataPackageCodec {
         guard snapshot.payments.allSatisfy({ subscriptionIDs.contains($0.subscriptionID) }) else {
             throw DataExchangeError.invalidRecord("消费记录缺少包内父订阅")
         }
+        try SubscriptionAssociationGraph.validate(
+            plansByParentID: Dictionary(uniqueKeysWithValues: snapshot.subscriptions.compactMap { subscription in
+                subscription.associations.map { (subscription.id, $0) }
+            }),
+            knownSubscriptionIDs: subscriptionIDs
+        )
         let periodsByID = Dictionary(uniqueKeysWithValues: snapshot.periods.map { ($0.id, $0) })
         for payment in snapshot.payments {
             if let periodID = payment.periodRecordID {

@@ -3,6 +3,7 @@ import SwiftUI
 private enum SubscriptionDetailSection: String, CaseIterable, Identifiable {
     case periods
     case activity
+    case associations
     case sharing
 
     var id: String { rawValue }
@@ -12,6 +13,7 @@ private enum SubscriptionDetailSection: String, CaseIterable, Identifiable {
         case .periods: AppLocalization.string("周期")
         case .activity: AppLocalization.string("动态")
         case .sharing: AppLocalization.string("拼车")
+        case .associations: AppLocalization.string("关联服务")
         }
     }
 }
@@ -21,7 +23,9 @@ struct SubscriptionDetailView: View {
     @Environment(\.currencyDisplayStyle) private var currencyDisplayStyle
 
     let subscription: SubscriptionDTO
+    let availableSubscriptions: [SubscriptionDTO]
     let onEditSubscription: @MainActor () -> Void
+    let onOpenSubscription: @MainActor (UUID) -> Void
     let loadDetail: @MainActor (UUID) async throws -> SubscriptionDetailSnapshot
     let addPeriod: @MainActor (SubscriptionPeriodAddInput) async throws -> Void
     let updatePeriod: @MainActor (SubscriptionPeriodUpdateInput) async throws -> Void
@@ -60,6 +64,26 @@ struct SubscriptionDetailView: View {
 
     private var canShowSharing: Bool {
         currentSubscription.sharing != nil || periods.contains { $0.sharing != nil } || isEditingSharing
+    }
+
+    private var childSubscriptions: [SubscriptionDTO] {
+        let byID = Dictionary(uniqueKeysWithValues: availableSubscriptions.map { ($0.id, $0) })
+        return (currentSubscription.associations?.childSubscriptionIDs ?? []).compactMap { byID[$0] }
+    }
+
+    private var parentSubscription: SubscriptionDTO? {
+        availableSubscriptions.first { candidate in
+            candidate.id != currentSubscription.id
+                && (candidate.associations?.childSubscriptionIDs.contains(currentSubscription.id) == true)
+        }
+    }
+
+    private var associationCount: Int {
+        (parentSubscription == nil ? 0 : 1) + childSubscriptions.count
+    }
+
+    private var canShowAssociations: Bool {
+        associationCount > 0
     }
 
     private var rows: [SubscriptionPeriodRow] {
@@ -101,7 +125,10 @@ struct SubscriptionDetailView: View {
                     }
                     sectionControls
                     detailContent
-                        .frame(minHeight: detailContentMinimumHeight)
+                        .frame(
+                            minHeight: detailContentMinimumHeight,
+                            alignment: .topLeading
+                        )
                 }
                 .padding(.horizontal, 20)
                 .padding(.vertical, 14)
@@ -142,6 +169,11 @@ struct SubscriptionDetailView: View {
         }
         .onChange(of: canShowSharing) { _, hasSharing in
             if !hasSharing, selectedSection == .sharing {
+                selectedSection = .periods
+            }
+        }
+        .onChange(of: canShowAssociations) { _, hasAssociations in
+            if !hasAssociations, selectedSection == .associations {
                 selectedSection = .periods
             }
         }
@@ -255,7 +287,8 @@ struct SubscriptionDetailView: View {
         HStack {
             Picker("详情内容", selection: $selectedSection) {
                 ForEach(SubscriptionDetailSection.allCases.filter {
-                    $0 != .sharing || canShowSharing
+                    ($0 != .sharing || canShowSharing)
+                        && ($0 != .associations || canShowAssociations)
                 }) { section in
                     Text(section.title).tag(section)
                         .accessibilityIdentifier("subscription-detail-section-" + section.rawValue)
@@ -276,6 +309,7 @@ struct SubscriptionDetailView: View {
         switch selectedSection {
         case .periods, .activity: 300
         case .sharing: 420
+        case .associations: 300
         }
     }
 
@@ -315,13 +349,97 @@ struct SubscriptionDetailView: View {
                 onEdit: { paymentDraft = SubscriptionPaymentDraft(payment: $0) },
                 onDelete: { paymentPendingDeletion = $0 }
             )
+        case .associations:
+            associationContent
         }
+    }
+
+    private var associationContent: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            if let parentSubscription {
+                Text(AppLocalization.string("主订阅"))
+                    .font(.headline)
+                VStack(spacing: 0) {
+                    relatedSubscriptionRow(parentSubscription)
+                }
+                .padding(.horizontal, 12)
+                .background(.quaternary.opacity(0.28), in: .rect(cornerRadius: 10))
+            }
+
+            if !childSubscriptions.isEmpty {
+                Text(AppLocalization.string("子订阅"))
+                    .font(.headline)
+                VStack(spacing: 0) {
+                    ForEach(childSubscriptions) { child in
+                        relatedSubscriptionRow(child)
+                        if child.id != childSubscriptions.last?.id {
+                            Divider().padding(.leading, 44)
+                        }
+                    }
+                }
+                .padding(.horizontal, 12)
+                .background(.quaternary.opacity(0.28), in: .rect(cornerRadius: 10))
+            }
+
+        }
+    }
+
+    private func relatedSubscriptionRow(_ relatedSubscription: SubscriptionDTO) -> some View {
+        let item = SubscriptionListItem(dto: relatedSubscription)
+        return HStack(spacing: 12) {
+            Button {
+                onOpenSubscription(relatedSubscription.id)
+            } label: {
+                ServiceIconView(
+                    iconResourceName: relatedSubscription.iconResourceName,
+                    iconURLString: relatedSubscription.iconURLString,
+                    fallbackSeed: relatedSubscription.name,
+                    size: 32
+                )
+            }
+            .buttonStyle(.plain)
+            .help(AppLocalization.format("查看 %@ 详情", relatedSubscription.name))
+
+            VStack(alignment: .leading, spacing: 4) {
+                Button {
+                    onOpenSubscription(relatedSubscription.id)
+                } label: {
+                    Text(relatedSubscription.name)
+                        .font(.body.weight(.medium))
+                }
+                .buttonStyle(.plain)
+                .help(AppLocalization.format("查看 %@ 详情", relatedSubscription.name))
+
+                HStack(spacing: 8) {
+                    Text(item.managementStatus)
+                    Text(relatedSubscription.category.title)
+                }
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                if relatedSubscription.accountLabel != nil || relatedSubscription.managementURL != nil {
+                    SubscriptionAccessMetadataView(
+                        accountLabel: relatedSubscription.accountLabel,
+                        managementURL: relatedSubscription.managementURL
+                    )
+                }
+            }
+            Spacer()
+            VStack(alignment: .trailing, spacing: 3) {
+                Text(relatedSubscription.money.displayText(style: currencyDisplayStyle))
+                    .monospacedDigit()
+                Text(item.billingKind)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .padding(.vertical, 10)
     }
 
     private var summaryTitle: String {
         switch selectedSection {
         case .periods: String(format: AppLocalization.string("共 %d 次"), periods.count)
         case .sharing: currentSubscription.sharing?.summary ?? ""
+        case .associations: AppLocalization.format("共 %d 项", associationCount)
         case .activity: String(format: AppLocalization.string("共 %d 笔消费"), payments.count)
         }
     }
@@ -335,6 +453,8 @@ struct SubscriptionDetailView: View {
                     periodDraft != nil || isSavingPeriod || isDeletingPeriod || isLoading
                 )
         case .sharing:
+            EmptyView()
+        case .associations:
             EmptyView()
         case .activity:
             Button(AppLocalization.string("记录消费")) {

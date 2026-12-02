@@ -46,6 +46,10 @@ actor SubscriptionStore: ModelActor {
         SubscriptionSharingPersistence(context: modelContext)
     }
 
+    private var associationPersistence: SubscriptionAssociationPersistence {
+        SubscriptionAssociationPersistence(context: modelContext)
+    }
+
     func fetchAll() throws -> [SubscriptionDTO] {
         let result = try loadSubscriptions()
         guard result.invalidRecordCount == 0 else {
@@ -59,18 +63,39 @@ actor SubscriptionStore: ModelActor {
             sortBy: [SortDescriptor(\.createdAt, order: .forward)]
         )
         let records = try modelContext.fetch(descriptor)
+        let knownSubscriptionIDs = Set(records.map(\.id))
         let sharingResult = try sharingPersistence.loadCurrentPlans()
+        let associationResult = try associationPersistence.loadCurrentPlans()
+        var invalidAssociationIDs = associationResult.invalidSubscriptionIDs
+        let orphanAssociationIDs = associationResult.recordSubscriptionIDs
+            .subtracting(knownSubscriptionIDs)
+        invalidAssociationIDs.formUnion(orphanAssociationIDs)
+        do {
+            try SubscriptionAssociationGraph.validate(
+                plansByParentID: associationResult.plansBySubscriptionID,
+                knownSubscriptionIDs: knownSubscriptionIDs
+            )
+        } catch {
+            invalidAssociationIDs.formUnion(associationResult.plansBySubscriptionID.keys)
+            invalidAssociationIDs.formUnion(
+                associationResult.plansBySubscriptionID.values.flatMap(\.childSubscriptionIDs)
+            )
+        }
         var subscriptions: [SubscriptionDTO] = []
-        var invalidRecordCount = 0
+        var invalidRecordCount = orphanAssociationIDs.count
         for record in records {
-            guard !sharingResult.invalidSubscriptionIDs.contains(record.id) else {
+            guard !sharingResult.invalidSubscriptionIDs.contains(record.id),
+                  !invalidAssociationIDs.contains(record.id) else {
                 invalidRecordCount += 1
                 continue
             }
             do {
                 subscriptions.append(try makeDTO(
                     record,
-                    sharingPlans: sharingResult.plansByOwnerKey
+                    sharingPlans: sharingResult.plansByOwnerKey,
+                    associations: associationResult.plansBySubscriptionID,
+                    accountLabels: associationResult.accountLabelsBySubscriptionID,
+                    managementURLs: associationResult.managementURLsBySubscriptionID
                 ))
             } catch {
                 invalidRecordCount += 1
@@ -91,11 +116,21 @@ actor SubscriptionStore: ModelActor {
         initialPayment: SubscriptionLinkedPaymentInput? = nil
     ) throws -> UUID {
         try commit {
+            try validateAssociationGraph(
+                updates: [(subscriptionID: input.id, plan: input.associations)],
+                includingSubscriptionIDs: [input.id]
+            )
             let period = historyPolicy == .recordInitialPeriod ? initialPeriod(for: input) : nil
             let payment = try initialPayment.map {
                 try linkedPayment($0, subscriptionID: input.id, kind: .initial, period: period)
             }
             try sharingPersistence.set(input.sharing, subscriptionID: input.id, myMoney: input.money)
+            try associationPersistence.setCurrent(
+                input.associations,
+                subscriptionID: input.id,
+                accountLabel: input.accountLabel,
+                managementURL: input.managementURL
+            )
             modelContext.insert(SubscriptionRecord(input: input))
             if let period { try insertPeriod(period) }
             if let payment { modelContext.insert(SubscriptionPaymentRecord(input: payment)) }
@@ -111,6 +146,10 @@ actor SubscriptionStore: ModelActor {
     ) throws {
         try commit {
             let subscriptionIDs = Set(inputs.map(\.id))
+            try validateAssociationGraph(
+                updates: inputs.map { (subscriptionID: $0.id, plan: $0.associations) },
+                includingSubscriptionIDs: subscriptionIDs
+            )
             var periodsByID: [UUID: SubscriptionPeriodCreateInput] = [:]
             periodsByID.reserveCapacity(additionalPeriods.count)
             for period in additionalPeriods {
@@ -123,6 +162,12 @@ actor SubscriptionStore: ModelActor {
                     input.sharing,
                     subscriptionID: input.id,
                     myMoney: input.money
+                )
+                try associationPersistence.setCurrent(
+                    input.associations,
+                    subscriptionID: input.id,
+                    accountLabel: input.accountLabel,
+                    managementURL: input.managementURL
                 )
                 modelContext.insert(SubscriptionRecord(input: input))
                 if recordsInitialPeriods, let period = initialPeriod(for: input) {
@@ -358,6 +403,9 @@ actor SubscriptionStore: ModelActor {
     ) throws {
         try commit {
             let record = try fetchSubscription(id: input.id, expectedRevision: expectedRevision)
+            try validateAssociationGraph(
+                updates: [(subscriptionID: input.id, plan: input.associations)]
+            )
             switch historyPolicy {
             case .currentOnly:
                 if input.billingKind == .lifetime {
@@ -373,6 +421,12 @@ actor SubscriptionStore: ModelActor {
                 try insertPeriod(period)
             }
             try sharingPersistence.set(input.sharing, subscriptionID: input.id, myMoney: input.money)
+            try associationPersistence.setCurrent(
+                input.associations,
+                subscriptionID: input.id,
+                accountLabel: input.accountLabel,
+                managementURL: input.managementURL
+            )
             record.apply(input)
         }
     }
@@ -587,6 +641,8 @@ actor SubscriptionStore: ModelActor {
             for attachment in legacyPaymentAttachments { modelContext.delete(attachment) }
             for payment in payments { modelContext.delete(payment) }
             try sharingPersistence.delete(subscriptionIDs: targetIDs)
+            try removeDeletedChildReferences(targetIDs)
+            try associationPersistence.delete(subscriptionIDs: targetIDs)
             for period in periods { modelContext.delete(period) }
             for target in targets { modelContext.delete(target) }
 
@@ -622,6 +678,27 @@ actor SubscriptionStore: ModelActor {
                 unreferencedPaymentAttachmentReferences: candidateAttachmentReferences
                     .subtracting(remainingAttachmentReferences)
             )
+        }
+    }
+
+    private func removeDeletedChildReferences(_ deletedIDs: Set<UUID>) throws {
+        let recordsByID = Dictionary(
+            uniqueKeysWithValues: try modelContext.fetch(FetchDescriptor<SubscriptionRecord>()).map { ($0.id, $0) }
+        )
+        let current = try associationPersistence.loadCurrentPlans()
+        for (parentID, plan) in current.plansBySubscriptionID {
+            let childIDs = plan.childSubscriptionIDs.filter { !deletedIDs.contains($0) }
+            guard childIDs.count != plan.childSubscriptionIDs.count else { continue }
+            let updated = childIDs.isEmpty
+                ? nil
+                : try SubscriptionAssociationPlan(childSubscriptionIDs: childIDs)
+            try associationPersistence.setCurrent(
+                updated,
+                subscriptionID: parentID,
+                accountLabel: current.accountLabelsBySubscriptionID[parentID],
+                managementURL: current.managementURLsBySubscriptionID[parentID]
+            )
+            recordsByID[parentID]?.markHistoryChanged()
         }
     }
 
@@ -929,13 +1006,32 @@ actor SubscriptionStore: ModelActor {
 
     private func makeDTO(
         _ record: SubscriptionRecord,
-        sharingPlans: [String: SubscriptionSharingPlan]? = nil
+        sharingPlans: [String: SubscriptionSharingPlan]? = nil,
+        associations: [UUID: SubscriptionAssociationPlan]? = nil,
+        accountLabels: [UUID: String]? = nil,
+        managementURLs: [UUID: SubscriptionManagementURL]? = nil
     ) throws -> SubscriptionDTO {
         let sharing: SubscriptionSharingPlan?
         if let sharingPlans {
             sharing = sharingPlans[SubscriptionSharingRecord.key(subscriptionID: record.id)]
         } else {
             sharing = try sharingPersistence.plan(subscriptionID: record.id)
+        }
+        let currentAssociation: SubscriptionAssociationPlan?
+        let accountLabel: String?
+        let managementURL: SubscriptionManagementURL?
+        if let associations, let accountLabels, let managementURLs {
+            currentAssociation = associations[record.id]
+            accountLabel = accountLabels[record.id]
+            managementURL = managementURLs[record.id]
+        } else {
+            let loaded = try associationPersistence.loadCurrentPlans()
+            guard !loaded.invalidSubscriptionIDs.contains(record.id) else {
+                throw SubscriptionAssociationError.invalidAssociation
+            }
+            currentAssociation = loaded.plansBySubscriptionID[record.id]
+            accountLabel = loaded.accountLabelsBySubscriptionID[record.id]
+            managementURL = loaded.managementURLsBySubscriptionID[record.id]
         }
 
         guard let category = ServiceCategory(rawValue: record.categoryRaw) else {
@@ -966,6 +1062,9 @@ actor SubscriptionStore: ModelActor {
             expiry: record.expiryDay.map(LocalDate.init(dayNumber:)),
             cycleMonths: record.cycleMonths,
             money: Money(minorUnits: record.periodAmountMinor, currency: currency),
+            accountLabel: accountLabel,
+            managementURL: managementURL,
+            associations: currentAssociation,
             sharing: sharing,
             note: record.note,
             reminderEnabled: record.reminderEnabled,
@@ -1225,5 +1324,34 @@ actor SubscriptionStore: ModelActor {
             source: .manual
         ) else { return }
         try insertPeriod(period)
+    }
+
+    private func validateAssociationGraph(
+        updates: [(subscriptionID: UUID, plan: SubscriptionAssociationPlan?)],
+        includingSubscriptionIDs: Set<UUID> = []
+    ) throws {
+        let updateIDs = updates.map(\.subscriptionID)
+        guard Set(updateIDs).count == updateIDs.count else {
+            throw SubscriptionAssociationError.invalidAssociation
+        }
+        let records = try modelContext.fetch(FetchDescriptor<SubscriptionRecord>())
+        let current = try associationPersistence.loadCurrentPlans()
+        let knownSubscriptionIDs = Set(records.map(\.id)).union(includingSubscriptionIDs)
+        guard current.invalidSubscriptionIDs.isEmpty,
+              current.recordSubscriptionIDs.isSubset(of: knownSubscriptionIDs) else {
+            throw SubscriptionAssociationError.invalidAssociation
+        }
+        var plans = current.plansBySubscriptionID
+        for update in updates {
+            if let plan = update.plan {
+                plans[update.subscriptionID] = plan
+            } else {
+                plans.removeValue(forKey: update.subscriptionID)
+            }
+        }
+        try SubscriptionAssociationGraph.validate(
+            plansByParentID: plans,
+            knownSubscriptionIDs: knownSubscriptionIDs
+        )
     }
 }

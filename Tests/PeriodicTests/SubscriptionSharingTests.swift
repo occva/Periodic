@@ -386,7 +386,7 @@ struct SubscriptionSharingTests {
             try context.save()
         }
         let container = try PersistenceController(storeURL: url).makeContainer(
-            schema: Schema(versionedSchema: AppSchemaV7.self), migrationPlan: AppSchemaMigrationPlan.self
+            schema: Schema(versionedSchema: AppSchemaV8.self), migrationPlan: AppSchemaMigrationPlan.self
         )
         let containerDatabase = DatabaseSession(modelContainer: container)
         let detail = try await SubscriptionStore(database: containerDatabase).fetchDetail(for: input.id)
@@ -404,13 +404,13 @@ struct SubscriptionSharingTests {
         let input = makeInput(sharing: organizer())
         do {
             let container = try PersistenceController(storeURL: url).makeContainer(
-                schema: Schema(versionedSchema: AppSchemaV7.self), migrationPlan: AppSchemaMigrationPlan.self
+                schema: Schema(versionedSchema: AppSchemaV8.self), migrationPlan: AppSchemaMigrationPlan.self
             )
             let containerDatabase = DatabaseSession(modelContainer: container)
             _ = try await SubscriptionStore(database: containerDatabase).create(input)
         }
         let reopened = try PersistenceController(storeURL: url).makeContainer(
-            schema: Schema(versionedSchema: AppSchemaV7.self), migrationPlan: AppSchemaMigrationPlan.self
+            schema: Schema(versionedSchema: AppSchemaV8.self), migrationPlan: AppSchemaMigrationPlan.self
         )
         let reopenedDatabase = DatabaseSession(modelContainer: reopened)
         let detail = try await SubscriptionStore(database: reopenedDatabase).fetchDetail(for: input.id)
@@ -452,7 +452,7 @@ struct SubscriptionSharingTests {
 
     @MainActor
     private func makeContainer() throws -> ModelContainer {
-        try PersistenceController().makeContainer(schema: Schema(versionedSchema: AppSchemaV7.self), inMemory: true)
+        try PersistenceController().makeContainer(schema: Schema(versionedSchema: AppSchemaV8.self), inMemory: true)
     }
 
     private func makeInput(

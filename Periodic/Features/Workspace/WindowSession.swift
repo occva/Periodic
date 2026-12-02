@@ -71,6 +71,13 @@ final class WindowSession {
             .sorted(by: remainingDaysDescending)
     }
 
+    var hasOverviewPresentationChanges: Bool {
+        quickView != .all
+            || !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || hasOverviewFilters
+            || grouping != .none
+    }
+
     var datedItems: [SubscriptionListItem] {
         timelineItems.filter { $0.billingKindValue == .recurring && $0.expiry != nil }
     }
@@ -364,7 +371,9 @@ final class WindowSession {
 
     private func matchesSearch(_ item: SubscriptionListItem) -> Bool {
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-        return query.isEmpty || item.name.localizedCaseInsensitiveContains(query)
+        return query.isEmpty
+            || item.name.localizedCaseInsensitiveContains(query)
+            || item.accountLabel?.localizedCaseInsensitiveContains(query) == true
     }
 
     private func matchesTimelineFilters(_ item: SubscriptionListItem) -> Bool {

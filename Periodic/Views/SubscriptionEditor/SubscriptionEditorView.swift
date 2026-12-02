@@ -9,11 +9,27 @@ struct SubscriptionEditorView: View {
     let duplicate: SubscriptionDTO?
     let preset: SubscriptionTemplatePreset?
     private let initialNotificationSchedule: SubscriptionNotificationSchedule
+    let availableSubscriptions: [SubscriptionDTO]
+    private let initiallyShowsAccessMetadataInline: Bool
     let onSave: @MainActor (
         SubscriptionCreateInput,
         SubscriptionUpdateHistoryPolicy
     ) async throws -> Void
-
+    @State private var isPresentingAssociationPicker = false
+    @State private var childSubscriptionSearchText = ""
+    @State private var isAccessMetadataExpanded = false
+    @State private var selectedChildSubscriptionIDs: Set<UUID>
+    @State private var availableChildSubscriptions: [SubscriptionDTO]
+    let allowsChildSubscriptions: Bool
+    private var canManageChildSubscriptions: Bool {
+        guard allowsChildSubscriptions, duplicate == nil else { return false }
+        guard let subscriptionID = subscription?.id else { return true }
+        return !availableChildSubscriptions.contains { candidate in
+            candidate.id != subscriptionID
+                && (candidate.associations?.childSubscriptionIDs.contains(subscriptionID) == true)
+        }
+    }
+    @State private var isPresentingChildSubscriptionEditor = false
     @State private var name = ""
     @State private var iconResourceName: String?
     @State private var iconURLString: String?
@@ -35,6 +51,8 @@ struct SubscriptionEditorView: View {
     @State private var reminderMinuteOfDay = SubscriptionNotificationSchedule.defaultMinuteOfDay
     @State private var isReminderScheduleModified = false
     @State private var automaticallyRenews = false
+    @State private var accountLabelText = ""
+    @State private var managementURLText = ""
     @State private var note = ""
     @State private var isSaving = false
     @State private var isPresentingIconPicker = false
@@ -49,6 +67,8 @@ struct SubscriptionEditorView: View {
         subscription: SubscriptionDTO? = nil,
         duplicate: SubscriptionDTO? = nil,
         preset: SubscriptionTemplatePreset? = nil,
+        allowsChildSubscriptions: Bool = true,
+        availableSubscriptions: [SubscriptionDTO] = [],
         onSave: @escaping @MainActor (
             SubscriptionCreateInput,
             SubscriptionUpdateHistoryPolicy
@@ -57,11 +77,21 @@ struct SubscriptionEditorView: View {
         self.subscription = subscription
         self.duplicate = duplicate
         self.preset = preset
+        self.allowsChildSubscriptions = allowsChildSubscriptions
+        self.availableSubscriptions = availableSubscriptions
         self.onSave = onSave
         let source = subscription ?? duplicate
+        initiallyShowsAccessMetadataInline = source?.accountLabel != nil
+            || source?.managementURL != nil
         _sharingDraft = State(initialValue: SubscriptionSharingDraft(
             plan: duplicate?.sharing?.copyingMembers() ?? subscription?.sharing
         ))
+        _selectedChildSubscriptionIDs = State(initialValue: duplicate == nil
+            ? Set(source?.associations?.childSubscriptionIDs ?? [])
+            : [])
+        _availableChildSubscriptions = State(initialValue: availableSubscriptions)
+        _accountLabelText = State(initialValue: source?.accountLabel ?? "")
+        _managementURLText = State(initialValue: source?.managementURL?.rawValue ?? "")
         _name = State(
             initialValue: duplicate.map { $0.name + AppLocalization.string(" 副本") }
                 ?? subscription?.name
@@ -111,6 +141,38 @@ struct SubscriptionEditorView: View {
         _automaticallyRenews = State(initialValue: source?.automaticallyRenews ?? false)
         _note = State(initialValue: source?.note ?? "")
     }
+    private var selectedChildSubscriptions: [SubscriptionDTO] {
+        availableChildSubscriptions.filter { selectedChildSubscriptionIDs.contains($0.id) }
+    }
+    private var eligibleChildSubscriptions: [SubscriptionDTO] {
+        let linkedElsewhere = Set(availableChildSubscriptions
+            .filter { $0.id != subscription?.id }
+            .flatMap { $0.associations?.childSubscriptionIDs ?? [] })
+        return availableChildSubscriptions.filter { child in
+            let isAlreadySelected = selectedChildSubscriptionIDs.contains(child.id)
+            return child.id != subscription?.id
+                && (!linkedElsewhere.contains(child.id) || isAlreadySelected)
+                && (child.associations == nil || isAlreadySelected)
+        }
+    }
+
+    private var filteredEligibleChildSubscriptions: [SubscriptionDTO] {
+        let query = childSubscriptionSearchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let candidates = query.isEmpty ? eligibleChildSubscriptions : eligibleChildSubscriptions.filter { child in
+            child.name.localizedCaseInsensitiveContains(query)
+                || child.accountLabel?.localizedCaseInsensitiveContains(query) == true
+                || child.category.title.localizedCaseInsensitiveContains(query)
+        }
+        return candidates.sorted { lhs, rhs in
+            let lhsSelected = selectedChildSubscriptionIDs.contains(lhs.id)
+            let rhsSelected = selectedChildSubscriptionIDs.contains(rhs.id)
+            if lhsSelected != rhsSelected { return lhsSelected }
+            let comparison = lhs.name.localizedStandardCompare(rhs.name)
+            return comparison == .orderedSame
+                ? lhs.id.uuidString < rhs.id.uuidString
+                : comparison == .orderedAscending
+        }
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -134,9 +196,69 @@ struct SubscriptionEditorView: View {
                         }
                     }
 
+                    if canManageChildSubscriptions {
+                        HStack {
+                            Text(AppLocalization.string("子订阅"))
+                            Spacer()
+                            Button {
+                                childSubscriptionSearchText = ""
+                                isPresentingAssociationPicker = true
+                            } label: {
+                                Image(systemName: "plus")
+                            }
+                            .buttonStyle(.borderless)
+                            .help(AppLocalization.string("选择子订阅"))
+                            .accessibilityLabel(AppLocalization.string("选择子订阅"))
+                        }
+                        if !selectedChildSubscriptions.isEmpty {
+                            HStack(spacing: 4) {
+                                ForEach(selectedChildSubscriptions) { child in
+                                    ServiceIconView(
+                                        iconResourceName: child.iconResourceName,
+                                        iconURLString: child.iconURLString,
+                                        fallbackSeed: child.name,
+                                        size: 20
+                                    )
+                                    .help(child.name)
+                                }
+                            }
+                            .accessibilityElement(children: .combine)
+                            .accessibilityLabel(AppLocalization.format("已选择 %d 个子订阅", selectedChildSubscriptions.count))
+                        }
+                    }
+
                     Picker(AppLocalization.string("管理状态"), selection: $managementState) {
                         ForEach(ManagementState.allCases) { state in
                             Text(AppLocalization.string(state.title)).tag(state)
+                        }
+                    }
+                }
+
+                if initiallyShowsAccessMetadataInline {
+                    Section {
+                        accessMetadataFields
+                    }
+                } else {
+                    Section {
+                        Button {
+                            withAnimation(.easeInOut(duration: 0.18)) {
+                                isAccessMetadataExpanded.toggle()
+                            }
+                        } label: {
+                            HStack(spacing: 8) {
+                                Image(systemName: isAccessMetadataExpanded ? "chevron.down" : "chevron.right")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.secondary)
+                                Text(AppLocalization.string("更多"))
+                                Spacer()
+                            }
+                            .contentShape(.rect)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(AppLocalization.string(isAccessMetadataExpanded ? "收起更多信息" : "展开更多信息"))
+
+                        if isAccessMetadataExpanded {
+                            accessMetadataFields
                         }
                     }
                 }
@@ -377,6 +499,9 @@ struct SubscriptionEditorView: View {
                 iconURLString = write.reference
             }
         }
+        .sheet(isPresented: $isPresentingAssociationPicker) {
+            childSubscriptionPicker
+        }
         .confirmationDialog(
             canAddPendingPeriodRecord ? "是否添加周期记录？" : "日期不完整",
             isPresented: $isPresentingPeriodRecordChoice,
@@ -398,6 +523,152 @@ struct SubscriptionEditorView: View {
         } message: {
             Text(periodRecordChoiceMessage)
         }
+    }
+
+    @ViewBuilder
+    private var accessMetadataFields: some View {
+        LabeledContent(AppLocalization.string("账号标识")) {
+            TextField(AppLocalization.string("邮箱、手机号或工作号"), text: $accountLabelText)
+                .labelsHidden()
+                .multilineTextAlignment(.trailing)
+                .frame(maxWidth: 320)
+        }
+        LabeledContent(AppLocalization.string("管理网址（HTTPS）")) {
+            TextField("https://", text: $managementURLText)
+                .labelsHidden()
+                .multilineTextAlignment(.trailing)
+                .frame(maxWidth: 320)
+        }
+    }
+
+    private var childSubscriptionPicker: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 20) {
+                Text(AppLocalization.string("选择子订阅"))
+                    .font(.title2.weight(.semibold))
+                Spacer(minLength: 24)
+                HStack(spacing: 8) {
+                    Image(systemName: "magnifyingglass")
+                        .foregroundStyle(.secondary)
+                    TextField(AppLocalization.string("搜索订阅"), text: $childSubscriptionSearchText)
+                        .textFieldStyle(.plain)
+                        .accessibilityIdentifier("child-subscription-search")
+                    if !childSubscriptionSearchText.isEmpty {
+                        Button {
+                            childSubscriptionSearchText = ""
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .foregroundStyle(.tertiary)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(AppLocalization.string("清除搜索"))
+                    }
+                }
+                .padding(.horizontal, 10)
+                .frame(width: 320, height: 32)
+                .background(.quaternary.opacity(0.55), in: .rect(cornerRadius: 8))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 8)
+                        .stroke(.separator.opacity(0.55), lineWidth: 0.5)
+                }
+            }
+            .padding(.horizontal, 20)
+            .padding(.vertical, 16)
+
+            Divider()
+
+            Group {
+                if filteredEligibleChildSubscriptions.isEmpty {
+                    if childSubscriptionSearchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        ContentUnavailableView(
+                            AppLocalization.string("暂无可关联订阅"),
+                            systemImage: "square.stack.3d.up.slash",
+                            description: Text(AppLocalization.string("可以从左下角新建一条订阅"))
+                        )
+                    } else {
+                        ContentUnavailableView.search(text: childSubscriptionSearchText)
+                    }
+                } else {
+                    List(filteredEligibleChildSubscriptions) { child in
+                        let isSelected = selectedChildSubscriptionIDs.contains(child.id)
+                        Button {
+                            if isSelected {
+                                selectedChildSubscriptionIDs.remove(child.id)
+                            } else {
+                                selectedChildSubscriptionIDs.insert(child.id)
+                            }
+                        } label: {
+                            HStack(spacing: 12) {
+                                ServiceIconView(
+                                    iconResourceName: child.iconResourceName,
+                                    iconURLString: child.iconURLString,
+                                    fallbackSeed: child.name,
+                                    size: 30
+                                )
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(child.name)
+                                        .font(.body.weight(.medium))
+                                    HStack(spacing: 6) {
+                                        Text(child.category.title)
+                                        if let accountLabel = child.accountLabel {
+                                            Text("·")
+                                            Text(accountLabel)
+                                        }
+                                    }
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                                    .font(.title3)
+                                    .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
+                            }
+                            .padding(.vertical, 5)
+                            .contentShape(.rect)
+                        }
+                        .buttonStyle(.plain)
+                        .listRowBackground(isSelected ? Color.accentColor.opacity(0.08) : Color.clear)
+                    }
+                    .listStyle(.inset)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            Divider()
+
+            HStack(spacing: 12) {
+                Button(AppLocalization.string("新建订阅"), systemImage: "plus.circle") {
+                    isPresentingChildSubscriptionEditor = true
+                }
+                .buttonStyle(.glass)
+                Text(AppLocalization.format("已选择 %d 项", selectedChildSubscriptionIDs.count))
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Button(AppLocalization.string("完成")) { isPresentingAssociationPicker = false }
+                    .keyboardShortcut(.defaultAction)
+                    .buttonStyle(.glassProminent)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 14)
+        }
+        .frame(minWidth: 600, minHeight: 480)
+        .sheet(isPresented: $isPresentingChildSubscriptionEditor) {
+            SubscriptionEditorView(
+                allowsChildSubscriptions: false,
+                availableSubscriptions: availableChildSubscriptions
+            ) { input, _ in
+                try await createChildSubscription(input)
+            }
+        }
+    }
+
+    @MainActor
+    private func createChildSubscription(_ input: SubscriptionCreateInput) async throws {
+        let id = try await services.subscriptionMutations.create(input)
+        let created = try await services.automationQueries.subscription(id: id).subscription
+        selectedChildSubscriptionIDs.insert(id)
+        availableChildSubscriptions.append(created)
     }
 
     private var iconDescription: String {
@@ -491,6 +762,8 @@ struct SubscriptionEditorView: View {
             billingCycle: billingCycle,
             sharing: sharingDraft,
             amountText: amountText,
+            accountLabelText: accountLabelText,
+            managementURLText: managementURLText,
             currency: currency,
             hasStartDate: hasStartDate,
             startDate: LocalDate(startDate),
@@ -503,7 +776,8 @@ struct SubscriptionEditorView: View {
             reminderMinuteOfDay: reminderMinuteOfDay,
             isReminderScheduleModified: isReminderScheduleModified,
             automaticallyRenews: automaticallyRenews,
-            note: note
+            note: note,
+            childSubscriptionIDs: selectedChildSubscriptions.map(\.id)
         )
     }
 
@@ -574,14 +848,29 @@ struct SubscriptionEditorView: View {
         guard !trimmedName.isEmpty else { throw EditorValidationError.emptyName }
         let money = try Money.parse(amountText, currency: currency)
         let start = hasStartDate ? LocalDate(startDate) : nil
-        let expiry = billingKind == .recurring && hasExpiryDate ? LocalDate(expiryDate) : nil
+        let expiry = billingKind == .recurring && hasExpiryDate
+            ? LocalDate(expiryDate)
+            : nil
         if let start, let expiry, start > expiry {
             throw EditorValidationError.invalidDateRange
+        }
+        let managementURL: SubscriptionManagementURL?
+        let rawManagementURL = managementURLText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if rawManagementURL.isEmpty {
+            managementURL = nil
+        } else if let value = SubscriptionManagementURL(rawValue: rawManagementURL) {
+            managementURL = value
+        } else {
+            throw SubscriptionAssociationError.invalidManagementURL
         }
         let notificationSchedule = billingKind == .recurring
             ? try notificationSchedule(expiry: expiry)
             : .default
 
+        let childSubscriptionIDs = selectedChildSubscriptions.map(\.id)
+        let associationPlan = childSubscriptionIDs.isEmpty
+            ? nil
+            : try SubscriptionAssociationPlan(childSubscriptionIDs: childSubscriptionIDs)
         return SubscriptionCreateInput(
             id: subscription?.id ?? UUID(),
             name: trimmedName,
@@ -595,6 +884,9 @@ struct SubscriptionEditorView: View {
             expiry: expiry,
             cycleMonths: billingKind == .recurring ? billingCycle.rawValue : nil,
             money: money,
+            accountLabel: accountLabelText,
+            managementURL: managementURL,
+            associations: associationPlan,
             sharing: try sharingDraft.plan(myMoney: money),
             note: note,
             reminderEnabled: billingKind == .recurring && reminderEnabled,

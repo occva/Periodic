@@ -125,6 +125,7 @@ final class MCPQueryService {
             if let query, !query.isEmpty {
                 let matches = value.name.localizedCaseInsensitiveContains(query)
                     || value.category.rawValue.localizedCaseInsensitiveContains(query)
+                    || (context.policy.allows(.notesRead) && value.accountLabel?.localizedCaseInsensitiveContains(query) == true)
                 if !matches { return false }
             }
             if !states.isEmpty, !states.contains(value.managementState.rawValue) { return false }

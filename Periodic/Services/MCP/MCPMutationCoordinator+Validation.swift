@@ -66,7 +66,11 @@ extension MCPMutationCoordinator {
             let expected = try arguments.require(arguments.expectedRevision, field: "expectedRevision")
             let current = try await subscription(id: id)
             try requireRevision(current.subscription.revision, expected: expected)
-            let input = try makeSubscriptionInput(arguments, id: id, iconURLString: current.subscription.iconURLString)
+            let input = try makeUpdatedSubscriptionInput(
+                arguments,
+                current: current.subscription,
+                iconURLString: current.subscription.iconURLString
+            )
             try validateSubscription(input)
             return MCPMutationPlan(
                 summary: "更新订阅“\(current.subscription.name)”",

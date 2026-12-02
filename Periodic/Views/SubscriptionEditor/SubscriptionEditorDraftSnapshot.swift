@@ -10,6 +10,8 @@ struct SubscriptionEditorDraftSnapshot: Equatable {
     let billingCycle: BillingCycle
     let sharing: SubscriptionSharingDraft
     let amountText: String
+    let accountLabelText: String
+    let managementURLText: String
     let currency: CurrencyCode
     let hasStartDate: Bool
     let startDate: LocalDate
@@ -23,4 +25,5 @@ struct SubscriptionEditorDraftSnapshot: Equatable {
     let isReminderScheduleModified: Bool
     let automaticallyRenews: Bool
     let note: String
+    let childSubscriptionIDs: [UUID]
 }

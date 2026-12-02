@@ -496,7 +496,7 @@ struct SubscriptionSharingPeriodEditingTests {
         role: SubscriptionSharingRole = .organizer
     ) async throws -> (SubscriptionStore, SubscriptionDTO) {
         let container = try PersistenceController().makeContainer(
-            schema: Schema(versionedSchema: AppSchemaV7.self), inMemory: true
+            schema: Schema(versionedSchema: AppSchemaV8.self), inMemory: true
         )
         let containerDatabase = DatabaseSession(modelContainer: container)
         let store = SubscriptionStore(database: containerDatabase)

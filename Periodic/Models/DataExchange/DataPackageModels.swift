@@ -2,7 +2,7 @@ import Foundation
 
 struct DataPackageManifest: Codable, Equatable, Sendable {
     static let currentFormat = "periodic-data-package"
-    static let currentVersion = 6
+    static let currentVersion = 7
 
     let format: String
     let formatVersion: Int
@@ -269,10 +269,16 @@ struct DataPackageSubscription: Codable, Equatable, Sendable, Identifiable {
     let revision: Int64
     let createdAt: Date
     let updatedAt: Date
+    var accountLabel: String? = nil
+    var managementURL: SubscriptionManagementURL? = nil
+    var associations: SubscriptionAssociationPlan? = nil
     var sharing: SubscriptionSharingPlan? = nil
 
     static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.sharing == rhs.sharing
+        lhs.accountLabel == rhs.accountLabel
+            && lhs.managementURL == rhs.managementURL
+            && lhs.associations == rhs.associations
+            && lhs.sharing == rhs.sharing
             && lhs.id == rhs.id
             && lhs.name == rhs.name
             && lhs.symbolName == rhs.symbolName

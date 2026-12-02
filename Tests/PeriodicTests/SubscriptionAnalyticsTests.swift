@@ -35,6 +35,17 @@ struct SubscriptionAnalyticsTests {
         })
         #expect(inputs.count(where: \.reminderEnabled) == 9)
         #expect(inputs.contains { $0.billingKind == .lifetime && $0.expiry == nil })
+        let plansByParentID = Dictionary(uniqueKeysWithValues: inputs.compactMap { subscription in
+            subscription.associations.map { (subscription.id, $0) }
+        })
+        try SubscriptionAssociationGraph.validate(
+            plansByParentID: plansByParentID,
+            knownSubscriptionIDs: Set(inputs.map(\.id))
+        )
+        #expect(plansByParentID.count == 6)
+        #expect(plansByParentID.values.allSatisfy { $0.childSubscriptionIDs.count == 2 })
+        #expect(inputs.contains { $0.accountLabel != nil })
+        #expect(inputs.contains { $0.managementURL != nil })
 
         let datedItems = inputs.compactMap(\.expiry)
         let earliest = datedItems.min()

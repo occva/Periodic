@@ -6,6 +6,8 @@ struct SubscriptionListItem: Identifiable, Hashable, Sendable {
     let symbolName: String
     let iconResourceName: String?
     let iconURLString: String?
+    let accountLabel: String?
+    let associations: SubscriptionAssociationPlan?
     let categoryValue: ServiceCategory
     let managementState: ManagementState
     let billingKindValue: BillingKind
@@ -23,6 +25,8 @@ struct SubscriptionListItem: Identifiable, Hashable, Sendable {
         name = dto.name
         symbolName = dto.symbolName
         iconResourceName = dto.iconResourceName
+        accountLabel = dto.accountLabel
+        associations = dto.associations
         iconURLString = dto.iconURLString
         categoryValue = dto.category
         managementState = dto.managementState

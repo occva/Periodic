@@ -155,6 +155,9 @@ struct MCPAccessPolicyTests {
         }
         #expect(createProperties["amount"] != nil)
         #expect(createProperties["amountMinor"] == nil)
+        #expect(createProperties["accountLabel"] == nil)
+        #expect(createProperties["managementURL"] == nil)
+        #expect(createProperties["associations"] == nil)
 
         let updateDescriptor = try #require(
             tools.first { $0.name == MCPToolName.prepareUpdateSubscription.rawValue }
@@ -168,6 +171,9 @@ struct MCPAccessPolicyTests {
         }
         #expect(changesProperties["name"] != nil)
         #expect(changesProperties["amount"] != nil)
+        #expect(changesProperties["accountLabel"] == nil)
+        #expect(changesProperties["managementURL"] == nil)
+        #expect(changesProperties["associations"] == nil)
 
         let paymentDescriptor = try #require(
             tools.first { $0.name == MCPToolName.prepareCreatePayment.rawValue }
@@ -192,6 +198,109 @@ struct MCPAccessPolicyTests {
         }
         #expect(properties["baseCurrency"] != nil)
         #expect(properties["ratePolicy"] != nil)
+    }
+
+    @MainActor
+    @Test func subscriptionRelationshipIsReadableButAccessMetadataNeedsNotesPermission() async throws {
+        let services = AppServices(inMemory: true)
+        let childID = UUID()
+        _ = try await services.subscriptionMutations.create(
+            mcpAssociationSubscriptionInput(id: childID, name: "Child"),
+            historyPolicy: .skipInitialPeriod
+        )
+        let parentID = UUID()
+        let parentInput = mcpAssociationSubscriptionInput(id: parentID, name: "Parent")
+            .replacingAssociationMetadata(
+                accountLabel: "personal@example.com",
+                managementURL: SubscriptionManagementURL(rawValue: "https://example.com/account"),
+                associations: try SubscriptionAssociationPlan(childSubscriptionIDs: [childID])
+            )
+        _ = try await services.subscriptionMutations.create(
+            parentInput,
+            historyPolicy: .skipInitialPeriod
+        )
+        let parent = try await services.automationQueries.subscription(id: parentID).subscription
+        let withoutNotes = MCPAccessPolicy(
+            globalMode: .readOnly,
+            clientMode: .readOnly,
+            permissions: [.recordsRead]
+        )
+        let withNotes = MCPAccessPolicy(
+            globalMode: .readOnly,
+            clientMode: .readOnly,
+            permissions: [.recordsRead, .notesRead]
+        )
+
+        let restricted = MCPSubscriptionDTO(parent, policy: withoutNotes)
+        #expect(restricted.associations?.childSubscriptionIDs == [childID])
+        #expect(restricted.accountLabel == nil)
+        #expect(restricted.managementURL == nil)
+
+        let permitted = MCPSubscriptionDTO(parent, policy: withNotes)
+        #expect(permitted.associations?.childSubscriptionIDs == [childID])
+        #expect(permitted.accountLabel == "personal@example.com")
+        #expect(permitted.managementURL == "https://example.com/account")
+
+        let recordsOnlyCredential = try await services.mcpAuthorization.issueCredential(
+            name: "Records only",
+            mode: .readOnly,
+            permissions: [.recordsRead]
+        )
+        let notesCredential = try await services.mcpAuthorization.issueCredential(
+            name: "Records and notes",
+            mode: .readOnly,
+            permissions: [.recordsRead, .notesRead]
+        )
+        let recordsOnlyContext = try await services.mcpAuthorization.authenticate(
+            bearerToken: recordsOnlyCredential.token
+        )
+        let notesContext = try await services.mcpAuthorization.authenticate(
+            bearerToken: notesCredential.token
+        )
+        let accountSearch = MCPSearchSubscriptionsInput(
+            query: "personal@example.com",
+            managementStates: nil,
+            billingKinds: nil,
+            categories: nil,
+            sort: nil,
+            direction: nil,
+            pageSize: nil,
+            cursor: nil
+        )
+        let hiddenSearch = try await services.mcpQueries.searchSubscriptions(
+            accountSearch,
+            context: recordsOnlyContext
+        )
+        let permittedSearch = try await services.mcpQueries.searchSubscriptions(
+            accountSearch,
+            context: notesContext
+        )
+        #expect(hiddenSearch.items.isEmpty)
+        #expect(permittedSearch.items.map(\.id) == [parentID])
+
+        let details = MCPMutationCoordinator(services: services).subscriptionDetails(parent)
+        #expect(details.contains { $0.text == "账号标识：personal@example.com" && $0.requiredPermissions == [.notesRead] })
+        #expect(details.contains { $0.text == "管理网址：https://example.com/account" && $0.requiredPermissions == [.notesRead] })
+        #expect(details.contains { $0.text == "子订阅：\(childID.uuidString)" && $0.requiredPermissions.isEmpty })
+    }
+
+    private func mcpAssociationSubscriptionInput(id: UUID, name: String) -> SubscriptionCreateInput {
+        SubscriptionCreateInput(
+            id: id,
+            name: name,
+            symbolName: "creditcard",
+            iconResourceName: nil,
+            iconURLString: nil,
+            category: .other,
+            managementState: .active,
+            billingKind: .recurring,
+            periodStart: nil,
+            expiry: nil,
+            cycleMonths: 1,
+            money: Money(minorUnits: 100, currency: .cny),
+            note: "",
+            reminderEnabled: false
+        )
     }
 
     private var fullAccessPolicy: MCPAccessPolicy {
@@ -590,6 +699,83 @@ struct MCPMutationIntegrationTests {
         let created = try #require(afterApproval.first { $0.name == "MCP Created" })
         #expect(afterApproval.count(where: { $0.name == "MCP Created" }) == 1)
         #expect(created.money == Money(minorUnits: 1_234, currency: .cny))
+    }
+
+    @Test func updateSubscriptionPreservesReadOnlyAccessMetadataAndRelationships() async throws {
+        func input(id: UUID, name: String) -> SubscriptionCreateInput {
+            SubscriptionCreateInput(
+                id: id,
+                name: name,
+                symbolName: "creditcard",
+                iconResourceName: nil,
+                iconURLString: nil,
+                category: .other,
+                managementState: .active,
+                billingKind: .recurring,
+                periodStart: nil,
+                expiry: nil,
+                cycleMonths: 1,
+                money: Money(minorUnits: 500, currency: .cny),
+                note: "",
+                reminderEnabled: false
+            )
+        }
+
+        let suiteName = "PeriodicTests.MCPReadOnlyMetadata.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let services = AppServices(inMemory: true, defaults: defaults)
+        let childID = UUID()
+        _ = try await services.subscriptionMutations.create(
+            input(id: childID, name: "Child"),
+            historyPolicy: .skipInitialPeriod
+        )
+        let parentID = UUID()
+        let parentInput = input(id: parentID, name: "Parent").replacingAssociationMetadata(
+            accountLabel: "owner@example.com",
+            managementURL: SubscriptionManagementURL(rawValue: "https://example.com/manage"),
+            associations: try SubscriptionAssociationPlan(childSubscriptionIDs: [childID])
+        )
+        _ = try await services.subscriptionMutations.create(
+            parentInput,
+            historyPolicy: .skipInitialPeriod
+        )
+        let current = try await services.automationQueries.subscription(id: parentID).subscription
+
+        await services.mcpAuthorization.setGlobalMode(.full)
+        let (credential, token) = try await issueFullMCPTestCredential(
+            services.mcpAuthorization
+        )
+        let context = try await services.mcpAuthorization.authenticate(bearerToken: token)
+        let response = try await MCPToolCallService(services: services).call(
+            tool: .prepareUpdateSubscription,
+            arguments: [
+                "idempotencyKey": .string(UUID().uuidString),
+                "subscriptionID": .string(parentID.uuidString),
+                "expectedRevision": .string(String(current.revision)),
+                "historyPolicy": .string("currentOnly"),
+                "changes": .object(["name": .string("Renamed Parent")])
+            ],
+            context: context,
+            bearerToken: token
+        )
+        let preparedID = try operationID(from: response)
+        let prepared = try await services.mcpMutations.operation(
+            id: preparedID,
+            clientID: credential.id
+        )
+        for details in [prepared.beforeDetails, prepared.afterDetails] {
+            #expect(details.contains("账号标识：owner@example.com"))
+            #expect(details.contains("管理网址：https://example.com/manage"))
+            #expect(details.contains("子订阅：\(childID.uuidString)"))
+        }
+
+        _ = try await services.mcpMutations.approve(id: preparedID)
+        let updated = try await services.automationQueries.subscription(id: parentID).subscription
+        #expect(updated.name == "Renamed Parent")
+        #expect(updated.accountLabel == "owner@example.com")
+        #expect(updated.managementURL?.rawValue == "https://example.com/manage")
+        #expect(updated.associations?.childSubscriptionIDs == [childID])
     }
 
     @Test func recurringSubscriptionAllowsOnlyOneKnownBoundaryDate() async throws {

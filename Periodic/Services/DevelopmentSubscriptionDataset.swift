@@ -17,8 +17,10 @@ enum DevelopmentSubscriptionDataset {
         let cycles = BillingCycle.allCases
         let currencies = CurrencyPreferences.developmentSampleCurrencies
         let reminderSampleIndexes: Set<Int> = [14, 15, 16, 18, 20, 21, 23, 24, 25]
+        let itemCount = max(0, count)
+        let subscriptionIDs = (0..<itemCount).map { _ in UUID() }
 
-        return (0..<max(0, count)).map { index in
+        return (0..<itemCount).map { index in
             let template = templates.isEmpty ? nil : templates[index % templates.count]
             let isLifetime = index.isMultiple(of: 19)
             let isUndated = !isLifetime && index.isMultiple(of: 13)
@@ -41,7 +43,7 @@ enum DevelopmentSubscriptionDataset {
                 && ((expiry.map { $0 <= referenceDate } ?? false) || index.isMultiple(of: 11))
 
             return SubscriptionCreateInput(
-                id: UUID(),
+                id: subscriptionIDs[index],
                 name: sampleName(template: template, index: index, templateCount: templates.count),
                 symbolName: template?.symbolName ?? "calendar.badge.clock",
                 iconResourceName: template?.iconResourceName,
@@ -53,6 +55,14 @@ enum DevelopmentSubscriptionDataset {
                 expiry: expiry,
                 cycleMonths: isLifetime ? nil : cycle.rawValue,
                 money: Money(minorUnits: amount, currency: currency),
+                accountLabel: index.isMultiple(of: 9) ? "sample-\(index + 1)@example.com" : nil,
+                managementURL: index.isMultiple(of: 11)
+                    ? SubscriptionManagementURL(rawValue: "https://example.com/subscriptions/\(index + 1)")
+                    : nil,
+                associations: sampleAssociationPlan(
+                    parentIndex: index,
+                    subscriptionIDs: subscriptionIDs
+                ),
                 note: "规模测试数据 #\(index + 1)",
                 reminderEnabled: !isLifetime
                     && !isUndated
@@ -179,6 +189,22 @@ enum DevelopmentSubscriptionDataset {
             note: "规模测试付款 #\(sequence)",
             attachmentReferences: []
         )
+    }
+
+    private static func sampleAssociationPlan(
+        parentIndex: Int,
+        subscriptionIDs: [UUID]
+    ) -> SubscriptionAssociationPlan? {
+        guard parentIndex.isMultiple(of: 40) else { return nil }
+        let childIDs = [parentIndex + 1, parentIndex + 2]
+            .filter { subscriptionIDs.indices.contains($0) }
+            .map { subscriptionIDs[$0] }
+        guard !childIDs.isEmpty else { return nil }
+        do {
+            return try SubscriptionAssociationPlan(childSubscriptionIDs: childIDs)
+        } catch {
+            preconditionFailure("Generated development relationship must be valid: \(error)")
+        }
     }
 
     private static func shiftingMonths(_ months: Int, from date: LocalDate) -> LocalDate? {

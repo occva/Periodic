@@ -121,7 +121,7 @@ final class AppServices {
             builtinTemplateError = PresentedError(error, title: "无法读取内置模板")
         }
         do {
-            let schema = Schema(versionedSchema: AppSchemaV7.self)
+            let schema = Schema(versionedSchema: AppSchemaV8.self)
             let container = try persistence.makeContainer(
                 schema: schema,
                 migrationPlan: AppSchemaMigrationPlan.self,

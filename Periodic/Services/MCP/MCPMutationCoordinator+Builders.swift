@@ -63,6 +63,19 @@ extension MCPMutationCoordinator {
         return input
     }
 
+    func makeUpdatedSubscriptionInput(
+        _ arguments: MCPMutationArguments,
+        current: SubscriptionDTO,
+        iconURLString: String?
+    ) throws -> SubscriptionCreateInput {
+        let base = try makeSubscriptionInput(arguments, id: current.id, iconURLString: iconURLString)
+        return base.replacingAssociationMetadata(
+            accountLabel: current.accountLabel,
+            managementURL: current.managementURL,
+            associations: current.associations
+        )
+    }
+
     func subscriptionInput(
         from template: ServiceTemplateDTO,
         arguments: MCPMutationArguments,
@@ -355,7 +368,10 @@ extension MCPMutationCoordinator {
             "提醒：\(reminder)",
             "自动续费确认：\(input.automaticallyRenews ? "开启" : "关闭")",
             "图标：\(icon)",
-            MCPPreviewDetail("备注：\(input.note.isEmpty ? "无" : input.note)", requiring: [.notesRead])
+            MCPPreviewDetail("备注：\(input.note.isEmpty ? "无" : input.note)", requiring: [.notesRead]),
+            MCPPreviewDetail("账号标识：\(input.accountLabel ?? "无")", requiring: [.notesRead]),
+            MCPPreviewDetail("管理网址：\(input.managementURL?.rawValue ?? "无")", requiring: [.notesRead]),
+            "子订阅：\(associationDescription(input.associations))"
         ]
     }
 
@@ -382,8 +398,16 @@ extension MCPMutationCoordinator {
             "提醒：\(reminder)",
             "自动续费确认：\(value.automaticallyRenews ? "开启" : "关闭")",
             "图标：\(icon)",
-            MCPPreviewDetail("备注：\(value.note.isEmpty ? "无" : value.note)", requiring: [.notesRead])
+            MCPPreviewDetail("备注：\(value.note.isEmpty ? "无" : value.note)", requiring: [.notesRead]),
+            MCPPreviewDetail("账号标识：\(value.accountLabel ?? "无")", requiring: [.notesRead]),
+            MCPPreviewDetail("管理网址：\(value.managementURL?.rawValue ?? "无")", requiring: [.notesRead]),
+            "子订阅：\(associationDescription(value.associations))"
         ]
+    }
+
+    private func associationDescription(_ plan: SubscriptionAssociationPlan?) -> String {
+        guard let plan else { return "无" }
+        return plan.childSubscriptionIDs.map(\.uuidString).joined(separator: "、")
     }
 
     func periodDetails(_ input: SubscriptionPeriodCreateInput) -> [MCPPreviewDetail] {
