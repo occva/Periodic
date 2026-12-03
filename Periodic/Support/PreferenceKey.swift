@@ -26,6 +26,8 @@ enum PreferenceKey {
     static let mcpEnabled = "mcpEnabled"
     static let mcpPort = "mcpPort"
     static let mcpGlobalMode = "mcpGlobalMode"
+    static let mcpSharedCredential = "mcpSharedCredential"
+    static let completedMCPSharedCredentialMigration = "completedMCPSharedCredentialMigration"
     static let mcpClients = "mcpClients"
     static let mcpOAuthRegistrations = "mcpOAuthRegistrations"
 

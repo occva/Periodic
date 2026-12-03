@@ -368,6 +368,60 @@ enum AppSchemaV8: VersionedSchema {
     }
 }
 
+enum LegacyAppSchemaV8: VersionedSchema {
+    static var versionIdentifier: Schema.Version { Schema.Version(8, 0, 0) }
+
+    @Model
+    final class SubscriptionAssociationRecord {
+        @Attribute(.unique) var ownerKey: String
+        var subscriptionID: UUID
+        var periodID: UUID?
+        var formatVersion: Int
+        var planData: Data
+        var accountLabel: String?
+        var managementURLString: String?
+
+        init(
+            subscriptionID: UUID,
+            periodID: UUID?,
+            planData: Data,
+            accountLabel: String? = nil,
+            managementURLString: String? = nil
+        ) {
+            ownerKey = periodID.map { "period:" + $0.uuidString }
+                ?? "subscription:" + subscriptionID.uuidString
+            self.subscriptionID = subscriptionID
+            self.periodID = periodID
+            formatVersion = 1
+            self.planData = planData
+            self.accountLabel = accountLabel
+            self.managementURLString = managementURLString
+        }
+    }
+
+    static var models: [any PersistentModel.Type] {
+        AppSchemaV7.models + [SubscriptionAssociationRecord.self]
+    }
+}
+
+@Model
+final class SchemaMarkerRecord {
+    @Attribute(.unique) var id: String
+
+    init(id: String = "v9") {
+        self.id = id
+    }
+}
+
+enum AppSchemaV9: VersionedSchema {
+    static var versionIdentifier: Schema.Version { Schema.Version(9, 0, 0) }
+
+    static var models: [any PersistentModel.Type] {
+        AppSchemaV8.models + [SchemaMarkerRecord.self]
+    }
+}
+
+
 @Model
 final class DatasetMetadataRecord {
     static let singletonID = "primary"
@@ -426,6 +480,7 @@ enum AppSchemaMigrationPlan: SchemaMigrationPlan {
             AppSchemaV6.self,
             AppSchemaV7.self,
             AppSchemaV8.self,
+            AppSchemaV9.self,
         ]
     }
 
@@ -443,6 +498,7 @@ enum AppSchemaMigrationPlan: SchemaMigrationPlan {
             .lightweight(fromVersion: AppSchemaV5.self, toVersion: AppSchemaV6.self),
             .lightweight(fromVersion: AppSchemaV6.self, toVersion: AppSchemaV7.self),
             .lightweight(fromVersion: AppSchemaV7.self, toVersion: AppSchemaV8.self),
+            .lightweight(fromVersion: AppSchemaV8.self, toVersion: AppSchemaV9.self),
         ]
     }
 
@@ -463,5 +519,30 @@ enum AppSchemaMigrationPlan: SchemaMigrationPlan {
             context.delete(attachment)
         }
         try context.save()
+    }
+}
+
+enum LegacyAppSchemaV8MigrationPlan: SchemaMigrationPlan {
+    static var schemas: [any VersionedSchema.Type] {
+        [LegacyAppSchemaV8.self, AppSchemaV9.self]
+    }
+
+    static var stages: [MigrationStage] {
+        [
+            .custom(
+                fromVersion: LegacyAppSchemaV8.self,
+                toVersion: AppSchemaV9.self,
+                willMigrate: { context in
+                    let records = try context.fetch(
+                        FetchDescriptor<LegacyAppSchemaV8.SubscriptionAssociationRecord>()
+                    )
+                    for record in records where record.periodID != nil {
+                        context.delete(record)
+                    }
+                    try context.save()
+                },
+                didMigrate: nil
+            )
+        ]
     }
 }

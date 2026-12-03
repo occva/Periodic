@@ -2,7 +2,7 @@ import Foundation
 
 enum MCPBusinessErrorCode: String, Codable, Sendable {
     case authenticationRequired = "AUTHENTICATION_REQUIRED"
-    case clientDisabled = "CLIENT_DISABLED"
+    case credentialExpired = "CREDENTIAL_EXPIRED"
     case toolNotAllowed = "TOOL_NOT_ALLOWED"
     case accessModeReadOnly = "ACCESS_MODE_READ_ONLY"
     case accessModeDowngraded = "ACCESS_MODE_DOWNGRADED"
@@ -24,7 +24,6 @@ enum MCPBusinessErrorCode: String, Codable, Sendable {
     case operationNotFound = "OPERATION_NOT_FOUND"
     case operationExpired = "OPERATION_EXPIRED"
     case operationRejected = "OPERATION_REJECTED"
-    case confirmationUnavailable = "CONFIRMATION_UNAVAILABLE"
     case idempotencyKeyReused = "IDEMPOTENCY_KEY_REUSED"
     case rateLimited = "RATE_LIMITED"
     case requestTooLarge = "REQUEST_TOO_LARGE"

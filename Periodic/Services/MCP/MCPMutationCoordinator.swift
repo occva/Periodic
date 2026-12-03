@@ -51,7 +51,7 @@ final class MCPMutationCoordinator {
     func prepare(
         tool: MCPToolName,
         request: [String: MCPJSONValue],
-        context: MCPClientAccessContext,
+        context: MCPAccessContext,
         bearerToken: String,
         normalize: () async throws -> Data
     ) async throws -> MCPMutationOperation {
@@ -70,7 +70,7 @@ final class MCPMutationCoordinator {
         try Task.checkCancellation()
         do {
             if let existing = try await store.existingOperation(
-                clientID: context.client.id, tool: tool, idempotencyKey: idempotencyKey, payloadDigest: digest
+                credentialID: context.credential.id, tool: tool, idempotencyKey: idempotencyKey, payloadDigest: digest
             ) {
                 return existing
             }
@@ -103,15 +103,14 @@ final class MCPMutationCoordinator {
         try Task.checkCancellation()
         _ = try await services.mcpAuthorization.reauthorize(
             bearerToken: bearerToken,
-            expectedClientID: context.client.id,
+            expectedCredentialID: context.credential.id,
             tool: tool
         )
 
         let registration: MCPProposalRegistry.Registration
         do {
             registration = try await store.register(
-                clientID: context.client.id,
-                clientName: context.client.name,
+                credentialID: context.credential.id,
                 tool: tool,
                 idempotencyKey: arguments.idempotencyKey,
                 payload: try encoder.encode(payload),
@@ -131,7 +130,7 @@ final class MCPMutationCoordinator {
             try Task.checkCancellation()
             _ = try await services.mcpAuthorization.reauthorize(
                 bearerToken: bearerToken,
-                expectedClientID: context.client.id,
+                expectedCredentialID: context.credential.id,
                 tool: tool
             )
             try Task.checkCancellation()
@@ -147,10 +146,10 @@ final class MCPMutationCoordinator {
         return registration.operation
     }
 
-    func operation(id: UUID, clientID: UUID) async throws -> MCPMutationOperation {
+    func operation(id: UUID, credentialID: UUID) async throws -> MCPMutationOperation {
         let store = services.mcpProposals
         do {
-            return try await store.operation(id: id, clientID: clientID)
+            return try await store.operation(id: id, credentialID: credentialID)
         } catch {
             throw map(error)
         }
@@ -162,28 +161,17 @@ final class MCPMutationCoordinator {
 
     func reject(
         id: UUID,
-        reason: String? = nil,
-        source: MCPApprovalDecisionSource = .native,
-        confirmationDigest: String? = nil
+        reason: String? = nil
     ) async throws -> MCPMutationOperation {
         let store = services.mcpProposals
         do {
-            return try await store.reject(
-                id: id,
-                reason: reason,
-                source: source,
-                confirmationDigest: confirmationDigest
-            )
+            return try await store.reject(id: id, reason: reason)
         } catch {
             throw map(error)
         }
     }
 
-    func approve(
-        id: UUID,
-        source: MCPApprovalDecisionSource = .native,
-        confirmationDigest: String? = nil
-    ) async throws -> MCPMutationOperation {
+    func approve(id: UUID) async throws -> MCPMutationOperation {
         let store = services.mcpProposals
         let operation: MCPMutationOperation
         let payload: MCPStoredMutationPayload
@@ -200,7 +188,7 @@ final class MCPMutationCoordinator {
 
         do {
             let access = try await services.mcpAuthorization.reauthorize(
-                clientID: operation.clientID,
+                credentialID: operation.credentialID,
                 tool: operation.toolName
             )
             try await validateDatasetRevision(payload.arguments.expectedDatasetRevision)
@@ -235,11 +223,7 @@ final class MCPMutationCoordinator {
         defer { services.terminationGuard.endOperation(executionGuard) }
 
         do {
-            _ = try await store.markExecuting(
-                id: id,
-                source: source,
-                confirmationDigest: confirmationDigest
-            )
+            _ = try await store.markExecuting(id: id)
         } catch {
             // A competing approval may own the execution; do not update its receipt.
             throw map(error)
@@ -249,7 +233,7 @@ final class MCPMutationCoordinator {
             let result = try await DatasetRevisionPersistence.$expectedWriteRevision.withValue(
                 payload.arguments.expectedDatasetRevision
             ) {
-                try await execute(tool: operation.toolName, payload: payload, clientID: operation.clientID)
+                try await execute(tool: operation.toolName, payload: payload, credentialID: operation.credentialID)
             }
             return try await store.commit(id: id, resultData: result)
         } catch {
@@ -272,61 +256,6 @@ final class MCPMutationCoordinator {
         }
     }
 
-    func approveBatch(
-        ids: [UUID],
-        clientID: UUID,
-        confirmation: String
-    ) async throws -> [MCPBatchOperationResult] {
-        let digest = try confirmationDigest(confirmation, operationIDs: ids)
-        try await validateOwnedOperations(ids: ids, clientID: clientID)
-        let tasks = ids.map { id in
-            Task { @MainActor [self] in
-                do {
-                    let operation = try await approve(
-                        id: id,
-                        source: .agentConfirmed,
-                        confirmationDigest: digest
-                    )
-                    return MCPBatchOperationResult(operationID: id, status: operation.status, error: nil)
-                } catch {
-                    return await batchFailure(id: id, clientID: clientID, error: error)
-                }
-            }
-        }
-        var results: [MCPBatchOperationResult] = []
-        results.reserveCapacity(tasks.count)
-        for task in tasks { results.append(await task.value) }
-        return results
-    }
-
-    func rejectBatch(
-        ids: [UUID],
-        clientID: UUID,
-        confirmation: String,
-        reason: String?
-    ) async throws -> [MCPBatchOperationResult] {
-        let digest = try confirmationDigest(confirmation, operationIDs: ids)
-        try await validateOwnedOperations(ids: ids, clientID: clientID)
-        let tasks = ids.map { id in
-            Task { @MainActor [self] in
-                do {
-                    let operation = try await reject(
-                        id: id,
-                        reason: reason,
-                        source: .agentConfirmed,
-                        confirmationDigest: digest
-                    )
-                    return MCPBatchOperationResult(operationID: id, status: operation.status, error: nil)
-                } catch {
-                    return await batchFailure(id: id, clientID: clientID, error: error)
-                }
-            }
-        }
-        var results: [MCPBatchOperationResult] = []
-        results.reserveCapacity(tasks.count)
-        for task in tasks { results.append(await task.value) }
-        return results
-    }
 
     func receipt(_ operation: MCPMutationOperation, policy: MCPAccessPolicy) -> MCPOperationReceipt {
         let permissions = policy.effectivePermissions
@@ -353,8 +282,6 @@ final class MCPMutationCoordinator {
             impactDetails: impactDetails,
             warnings: operation.warnings,
             expiresAt: operation.expiresAt,
-            decisionSource: operation.decisionSource,
-            confirmationDigest: operation.confirmationDigest,
             result: operation.resultData.flatMap { try? JSONDecoder().decode(MCPJSONValue.self, from: $0) },
             error: operation.errorCode.map {
                 MCPErrorEnvelope(
@@ -366,41 +293,6 @@ final class MCPMutationCoordinator {
         )
     }
 
-    private func validateOwnedOperations(ids: [UUID], clientID: UUID) async throws {
-        guard !ids.isEmpty, ids.count <= 50, Set(ids).count == ids.count else {
-            throw MCPBusinessError(.invalidFieldValue, message: "operationIDs 必须包含 1...50 个不重复操作。")
-        }
-        for id in ids {
-            _ = try await operation(id: id, clientID: clientID)
-        }
-    }
-
-    private func batchFailure(id: UUID, clientID: UUID, error: any Error) async -> MCPBatchOperationResult {
-        let businessError = map(error)
-        return MCPBatchOperationResult(
-            operationID: id,
-            status: (try? await operation(id: id, clientID: clientID).status) ?? .failed,
-            error: MCPErrorEnvelope(
-                code: businessError.code,
-                message: businessError.message,
-                retryAfterMilliseconds: businessError.retryAfterMilliseconds
-            )
-        )
-    }
-
-    private func confirmationDigest(_ confirmation: String, operationIDs: [UUID]) throws -> String {
-        let normalized = confirmation.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard normalized.count >= 2, normalized.count <= 500 else {
-            throw MCPBusinessError(
-                .confirmationUnavailable,
-                message: "需要提供用户对本批次的明确确认原文。"
-            )
-        }
-        let canonicalIDs = operationIDs.map(\.uuidString).sorted().joined(separator: ",")
-        return SHA256.hash(data: Data("\(canonicalIDs)\n\(normalized)".utf8))
-            .map { String(format: "%02x", $0) }
-            .joined()
-    }
 
     private func validateDatasetRevision(_ expected: Int64?) async throws {
         guard let expected else { return }

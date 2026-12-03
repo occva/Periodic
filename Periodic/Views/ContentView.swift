@@ -14,7 +14,6 @@ struct ContentView: View {
     @State private var pendingTemplatePreset: SubscriptionTemplatePreset?
     @State private var pendingWindowRoute: MainWindowRoute?
     @State private var mcpApprovalOperation: MCPMutationOperation?
-    @State private var mcpAuthorizationRequest: MCPConnectionAuthorizationRequest?
 
     private var windowID: UUID {
         UUID(uuidString: windowIDText) ?? UUID()
@@ -61,19 +60,6 @@ struct ContentView: View {
         }
         .overlay(alignment: .topTrailing) {
             VStack(alignment: .trailing, spacing: 8) {
-                if !services.mcpServer.pendingAuthorizationRequests.isEmpty {
-                    Button {
-                        mcpAuthorizationRequest =
-                            services.mcpServer.pendingAuthorizationRequests.first
-                    } label: {
-                        Label(
-                            "MCP 连接请求（\(services.mcpServer.pendingAuthorizationRequests.count)）",
-                            systemImage: "network.badge.shield.half.filled"
-                        )
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .accessibilityHint("查看请求连接 Periodic 的应用和权限")
-                }
                 if !services.mcpServer.pendingOperations.isEmpty {
                     Button {
                         mcpApprovalOperation = services.mcpServer.pendingOperations.first
@@ -260,14 +246,10 @@ struct ContentView: View {
         .sheet(item: $mcpApprovalOperation) { operation in
             MCPApprovalView(operation: operation)
         }
-        .sheet(item: $mcpAuthorizationRequest) { request in
-            MCPConnectionAuthorizationView(request: request)
-        }
         .task {
             await session.loadInitialData(using: services)
             applyPendingWindowRoute()
             receiveNotificationSelection()
-            presentPendingMCPAuthorizationIfNeeded()
         }
         .onChange(of: services.subscriptionDataVersion) { _, _ in
             Task { @MainActor in
@@ -280,9 +262,6 @@ struct ContentView: View {
         }
         .onChange(of: services.subscriptionNotifications.selection.subscriptionID) { _, _ in
             receiveNotificationSelection()
-        }
-        .onChange(of: services.mcpServer.pendingAuthorizationRequests) { _, _ in
-            presentPendingMCPAuthorizationIfNeeded()
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {
@@ -330,13 +309,6 @@ struct ContentView: View {
         applyPendingWindowRoute()
     }
 
-    private func presentPendingMCPAuthorizationIfNeeded() {
-        guard mcpAuthorizationRequest == nil,
-              let request = services.mcpServer.pendingAuthorizationRequests.first else {
-            return
-        }
-        mcpAuthorizationRequest = request
-    }
 
     private func applyPendingWindowRoute() {
         guard let route = pendingWindowRoute else { return }

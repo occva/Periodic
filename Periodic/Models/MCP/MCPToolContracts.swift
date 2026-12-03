@@ -3,8 +3,6 @@ import Foundation
 enum MCPToolName: String, CaseIterable, Codable, Sendable {
     case getCapabilities = "periodic_get_capabilities"
     case getOperation = "periodic_get_operation"
-    case approveOperations = "periodic_approve_operations"
-    case rejectOperations = "periodic_reject_operations"
     case searchSubscriptions = "periodic_search_subscriptions"
     case getSubscription = "periodic_get_subscription"
     case getUpcoming = "periodic_get_upcoming"
@@ -49,6 +47,10 @@ struct MCPToolContract: Sendable {
 
     var isReadOnly: Bool { !requiresFullMode }
 
+    var isIdempotent: Bool {
+        name != .searchAppleIcons
+    }
+
     func isAvailable(under policy: MCPAccessPolicy) -> Bool {
         guard !requiresFullMode || policy.effectiveMode == .full else { return false }
         return requiredPermissions.isSubset(of: policy.effectivePermissions)
@@ -67,16 +69,10 @@ enum MCPToolContracts {
         switch name {
         case .getCapabilities:
             (readDescription, permission, requiresFull, destructive) =
-                ("Return Periodic MCP capabilities and the current client's effective access.", [], false, false)
+                ("Return Periodic MCP capabilities and the effective global access mode.", [], false, false)
         case .getOperation:
             (readDescription, permission, requiresFull, destructive) =
-                ("Return the status and receipt of one operation owned by this client.", [], false, false)
-        case .approveOperations:
-            (readDescription, permission, requiresFull, destructive) =
-                ("Approve an exact batch after the user explicitly confirms it in the current conversation.", [.operationsApprove], true, false)
-        case .rejectOperations:
-            (readDescription, permission, requiresFull, destructive) =
-                ("Reject an exact batch after the user explicitly confirms it in the current conversation.", [.operationsApprove], true, false)
+                ("Return the status and receipt of one operation owned by this credential generation.", [], false, false)
         case .searchSubscriptions:
             (readDescription, permission, requiresFull, destructive) =
                 ("Search, filter, sort, and page subscriptions.", [.recordsRead], false, false)

@@ -3,6 +3,11 @@ import Foundation
 @MainActor
 final class MCPProtocolRouter {
     nonisolated static let protocolVersion = "2026-07-28"
+    nonisolated static let legacyProtocolVersion = "2025-06-18"
+
+    nonisolated static func supportsProtocolVersion(_ value: String?) -> Bool {
+        value == protocolVersion || value == legacyProtocolVersion
+    }
 
     private let services: AppServices
     private let tools: MCPToolCallService
@@ -25,7 +30,7 @@ final class MCPProtocolRouter {
         guard request.jsonrpc == "2.0" else {
             return errorResponse(id: request.id, status: 400, code: -32600, message: "Invalid JSON-RPC request")
         }
-        let context: MCPClientAccessContext
+        let context: MCPAccessContext
         do {
             context = try await services.mcpAuthorization.authenticate(bearerToken: bearerToken)
         } catch {
@@ -34,7 +39,7 @@ final class MCPProtocolRouter {
                 status: 401,
                 code: 1001,
                 message: "Authentication required",
-                headers: ["WWW-Authenticate": "Bearer"]
+                headers: ["WWW-Authenticate": "Bearer realm=\"Periodic\""]
             )
         }
         guard let identifier = request.id else {
@@ -44,7 +49,7 @@ final class MCPProtocolRouter {
         let isProposal = request.method == "tools/call"
             && (request.toolName?.hasPrefix("periodic_prepare_") == true)
         if let rejection = await limiter.acquire(
-            clientID: context.client.id,
+            credentialID: context.credential.id,
             isProposal: isProposal
         ) {
             return errorResponse(
@@ -62,6 +67,11 @@ final class MCPProtocolRouter {
 
         let response: MCPProtocolResponse
         switch request.method {
+        case "initialize":
+            response = successResponse(
+                id: identifier,
+                result: initializeResult(requestedVersion: request.protocolVersion)
+            )
         case "server/discover":
             response = successResponse(id: identifier, result: discoverResult())
         case "tools/list":
@@ -76,7 +86,7 @@ final class MCPProtocolRouter {
         default:
             response = errorResponse(id: identifier, status: 404, code: -32601, message: "Method not found")
         }
-        await limiter.release(clientID: context.client.id)
+        await limiter.release(credentialID: context.credential.id)
         return response
     }
 
@@ -90,7 +100,10 @@ final class MCPProtocolRouter {
             code: -32022,
             message: "Unsupported protocol version",
             data: .object([
-                "supported": .array([.string(Self.protocolVersion)]),
+                "supported": .array([
+                    .string(Self.protocolVersion),
+                    .string(Self.legacyProtocolVersion)
+                ]),
                 "requested": requested.map(MCPJSONValue.string) ?? .null
             ])
         )
@@ -115,7 +128,7 @@ final class MCPProtocolRouter {
     private func callTool(
         _ request: MCPProtocolRequest,
         id: MCPProtocolRequest.Identifier,
-        context: MCPClientAccessContext,
+        context: MCPAccessContext,
         bearerToken: String
     ) async -> MCPProtocolResponse {
         guard let rawName = request.toolName, let name = MCPToolName(rawValue: rawName) else {
@@ -149,10 +162,32 @@ final class MCPProtocolRouter {
         }
     }
 
+    private func initializeResult(requestedVersion: String?) -> MCPJSONValue {
+        let negotiatedVersion = requestedVersion == Self.protocolVersion
+            ? Self.protocolVersion
+            : Self.legacyProtocolVersion
+        return .object([
+            "protocolVersion": .string(negotiatedVersion),
+            "capabilities": .object([
+                "tools": .object(["listChanged": .bool(false)])
+            ]),
+            "serverInfo": .object([
+                "name": .string("Periodic"),
+                "version": .string(AppReleaseInfo.current.version)
+            ]),
+            "instructions": .string(
+                "Periodic exposes local subscription queries and user-confirmed CRUD proposals."
+            )
+        ])
+    }
+
     private func discoverResult() -> MCPJSONValue {
         .object([
             "resultType": .string("complete"),
-            "supportedVersions": .array([.string(Self.protocolVersion)]),
+            "supportedVersions": .array([
+                .string(Self.protocolVersion),
+                .string(Self.legacyProtocolVersion)
+            ]),
             "capabilities": .object(["tools": .object([:])]),
             "instructions": .string("Periodic exposes local subscription queries and user-confirmed CRUD proposals."),
             "ttlMs": .int(300_000),
@@ -161,7 +196,7 @@ final class MCPProtocolRouter {
         ])
     }
 
-    private func toolsListResult(context: MCPClientAccessContext) -> MCPJSONValue {
+    private func toolsListResult(context: MCPAccessContext) -> MCPJSONValue {
         let values = MCPToolCatalog.tools(for: context.policy).map { descriptor in
             MCPJSONValue.object([
                 "name": .string(descriptor.name),

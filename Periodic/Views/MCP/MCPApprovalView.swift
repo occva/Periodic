@@ -69,7 +69,7 @@ struct MCPApprovalView: View {
                     Text(operation.summary)
                         .font(.title2.weight(.semibold))
                     HStack(spacing: 8) {
-                        Text("由 \(operation.clientName) 提出")
+                        Text("由本机 MCP 提出")
                             .font(.callout)
                             .foregroundStyle(.secondary)
                         Text("·")
@@ -164,7 +164,7 @@ struct MCPApprovalView: View {
         .onAppear {
             guard batchOperations.isEmpty else { return }
             batchOperations = services.mcpServer.pendingOperations
-                .filter { $0.clientID == initialOperation.clientID }
+                .filter { $0.credentialID == initialOperation.credentialID }
             if !batchOperations.contains(where: { $0.id == initialOperation.id }) {
                 batchOperations.insert(initialOperation, at: 0)
             }

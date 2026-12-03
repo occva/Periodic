@@ -300,7 +300,7 @@ struct MCPQueryRegressionTests {
                 Issue.record("Expected RFC 3339 proposal expiry")
                 return
             }
-            let operation = try await services.mcpMutations.operation(id: id, clientID: context.client.id)
+            let operation = try await services.mcpMutations.operation(id: id, credentialID: context.credential.id)
             let expiration = try #require(formatter.date(from: expiresAt))
             #expect(expiresAt.hasSuffix("Z"))
             #expect(abs(expiration.timeIntervalSince(operation.expiresAt)) < 1)
@@ -337,7 +337,7 @@ struct MCPQueryRegressionTests {
         _ tool: MCPToolName,
         arguments: [String: MCPJSONValue],
         services: AppServices,
-        context: MCPClientAccessContext,
+        context: MCPAccessContext,
         token: String
     ) async throws -> [String: MCPJSONValue] {
         let response = try await MCPToolCallService(services: services).call(
@@ -377,7 +377,7 @@ struct MCPQueryRegressionTests {
     }
 
     private func withFixture(
-        _ body: @MainActor (AppServices, MCPClientAccessContext, String) async throws -> Void
+        _ body: @MainActor (AppServices, MCPAccessContext, String) async throws -> Void
     ) async throws {
         let suiteName = "PeriodicTests.MCPQueryRegression.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suiteName))
@@ -385,11 +385,7 @@ struct MCPQueryRegressionTests {
         let services = AppServices(inMemory: true, defaults: defaults)
         #expect(services.initializationError == nil)
         await services.mcpAuthorization.setGlobalMode(.full)
-        let credential = try await services.mcpAuthorization.issueCredential(
-            name: "MCP query regressions",
-            mode: .full,
-            permissions: Set(MCPPermission.allCases)
-        )
+        let credential = try await services.mcpAuthorization.issueSharedCredential()
         let context = try await services.mcpAuthorization.authenticate(bearerToken: credential.token)
         try await body(services, context, credential.token)
     }

@@ -22,12 +22,12 @@ final class MCPToolCallService {
     func call(
         tool: MCPToolName,
         arguments: [String: MCPJSONValue],
-        context: MCPClientAccessContext,
+        context: MCPAccessContext,
         bearerToken: String
     ) async throws -> MCPJSONValue {
         let context = try await services.mcpAuthorization.reauthorize(
             bearerToken: bearerToken,
-            expectedClientID: context.client.id,
+            expectedCredentialID: context.credential.id,
             tool: tool
         )
         try MCPToolCatalog.validate(tool: tool, arguments: arguments)
@@ -42,29 +42,12 @@ final class MCPToolCallService {
             let input: OperationInput = try decode(arguments)
             let operation = try await services.mcpMutations.operation(
                 id: input.operationID,
-                clientID: context.client.id
+                credentialID: context.credential.id
             )
             if context.policy.effectiveMode == .readOnly, !operation.status.isTerminal {
                 throw MCPBusinessError(.accessModeReadOnly, message: "只读客户端不能读取未完成的写提案。")
             }
             value = try await encoded(services.mcpMutations.receipt(operation, policy: context.policy))
-        case .approveOperations:
-            let input: MCPApprovalBatchInput = try decode(arguments)
-            let results = try await services.mcpMutations.approveBatch(
-                ids: input.operationIDs,
-                clientID: context.client.id,
-                confirmation: input.userConfirmation
-            )
-            value = try await encoded(MCPBatchDecisionOutput(results: results))
-        case .rejectOperations:
-            let input: MCPRejectionBatchInput = try decode(arguments)
-            let results = try await services.mcpMutations.rejectBatch(
-                ids: input.operationIDs,
-                clientID: context.client.id,
-                confirmation: input.userConfirmation,
-                reason: input.reason
-            )
-            value = try await encoded(MCPBatchDecisionOutput(results: results))
         case .searchSubscriptions:
             let input: MCPSearchSubscriptionsInput = try decode(arguments)
             value = try await encoded(services.mcpQueries.searchSubscriptions(input, context: context))
@@ -105,7 +88,7 @@ final class MCPToolCallService {
             value = try await encoded(services.mcpQueries.template(key: input.key))
         case .searchAppleIcons:
             let input: MCPAppleIconSearchInput = try decode(arguments)
-            value = try await encoded(services.mcpQueries.searchAppleIcons(input, clientID: context.client.id))
+            value = try await encoded(services.mcpQueries.searchAppleIcons(input, credentialID: context.credential.id))
         case .listTemplateCategories:
             let input: MCPPageInput = try decode(arguments)
             value = try await encoded(services.mcpQueries.categories(input, context: context))
@@ -126,13 +109,6 @@ final class MCPToolCallService {
                 return try encoder.encode(MCPJSONValue.object(normalizeMutationArguments(expanded)))
             }
             value = try await encoded(services.mcpMutations.receipt(operation, policy: context.policy))
-        }
-        if tool == .approveOperations || tool == .rejectOperations {
-            return envelope(
-                value,
-                datasetID: services.datasetID,
-                datasetRevision: await services.mcpMutations.receiptDatasetRevision()
-            )
         }
         let metadata = try await services.automationQueries.datasetMetadata()
         if let metadataBefore,
@@ -177,7 +153,7 @@ final class MCPToolCallService {
              .listTemplates, .getTemplate, .listTemplateCategories,
              .listBuiltinCategoryAssignments:
             true
-        case .getOperation, .approveOperations, .rejectOperations, .searchAppleIcons,
+        case .getOperation, .searchAppleIcons,
              .prepareCreateSubscription, .prepareCreateSubscriptionFromTemplate,
              .prepareUpdateSubscription, .prepareSetManagementState,
              .prepareRenewSubscription, .prepareDeleteSubscriptions,

@@ -185,7 +185,7 @@ struct SubscriptionAssociationTests {
     @MainActor
     @Test func orphanAccessMetadataIsReportedInsteadOfDroppedFromBackup() async throws {
         let container = try PersistenceController().makeContainer(
-            schema: Schema(versionedSchema: AppSchemaV8.self),
+            schema: Schema(versionedSchema: AppSchemaV9.self),
             inMemory: true
         )
         container.mainContext.insert(SubscriptionAssociationRecord(
@@ -207,7 +207,7 @@ struct SubscriptionAssociationTests {
     @MainActor
     private func makeStore() throws -> SubscriptionStore {
         let container = try PersistenceController().makeContainer(
-            schema: Schema(versionedSchema: AppSchemaV8.self),
+            schema: Schema(versionedSchema: AppSchemaV9.self),
             inMemory: true
         )
         return SubscriptionStore(database: DatabaseSession(modelContainer: container))

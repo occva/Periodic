@@ -31,7 +31,6 @@ final class AppServices {
         services: self
     )
     let mcpAuthorization: MCPAuthorizationService
-    let mcpOAuth: MCPOAuthService
     @ObservationIgnored lazy var mcpQueries = MCPQueryService(services: self)
     @ObservationIgnored lazy var mcpMutations = MCPMutationCoordinator(services: self)
     @ObservationIgnored lazy var mcpServer = MCPServerController(
@@ -70,6 +69,8 @@ final class AppServices {
     ) {
         let processArguments = ProcessInfo.processInfo.arguments
         let isTestHost = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+            && (NSClassFromString("XCTestCase") != nil
+                || NSClassFromString("XCTest.XCTestCase") != nil)
         let useMemoryStore = inMemory
             ?? (isTestHost || processArguments.contains("-store-in-memory"))
         let enablesSampleNotifications = useMemoryStore
@@ -87,16 +88,18 @@ final class AppServices {
             )
         )
         let mcpProposals = MCPProposalRegistry()
+        let mcpCredentialURL = isTestHost
+            ? FileManager.default.temporaryDirectory
+                .appending(path: "PeriodicTests-\(UUID().uuidString)", directoryHint: .isDirectory)
+                .appending(path: "credential.json")
+            : AppConfiguration.mcpCredentialURL
         let mcpAuthorization = MCPAuthorizationService(
             defaults: MCPUserDefaults(defaults),
-            proposals: mcpProposals
+            proposals: mcpProposals,
+            credentialStore: MCPSharedCredentialStore(url: mcpCredentialURL)
         )
         self.mcpProposals = mcpProposals
         self.mcpAuthorization = mcpAuthorization
-        mcpOAuth = MCPOAuthService(
-            defaults: MCPUserDefaults(defaults),
-            authorization: mcpAuthorization
-        )
         self.persistence = persistence
         self.defaults = defaults
         self.notificationReconciliationHandler = notificationReconciliationHandler
@@ -121,12 +124,25 @@ final class AppServices {
             builtinTemplateError = PresentedError(error, title: "无法读取内置模板")
         }
         do {
-            let schema = Schema(versionedSchema: AppSchemaV8.self)
-            let container = try persistence.makeContainer(
-                schema: schema,
-                migrationPlan: AppSchemaMigrationPlan.self,
-                inMemory: useMemoryStore
-            )
+            let schema = Schema(versionedSchema: AppSchemaV9.self)
+            let container: ModelContainer
+            do {
+                container = try persistence.makeContainer(
+                    schema: schema,
+                    migrationPlan: AppSchemaMigrationPlan.self,
+                    inMemory: useMemoryStore
+                )
+            } catch {
+                let primaryError = error
+                guard !useMemoryStore,
+                      (try? persistence.storeMetadataChecksumMatches(LegacyAppSchemaV8.self)) == true else {
+                    throw primaryError
+                }
+                container = try persistence.makeContainer(
+                    schema: schema,
+                    migrationPlan: LegacyAppSchemaV8MigrationPlan.self
+                )
+            }
             modelContainer = container
             let database = DatabaseSession(modelContainer: container)
             subscriptionStore = SubscriptionStore(database: database)
@@ -150,6 +166,7 @@ final class AppServices {
             initializationError = PresentedError(error, title: "无法打开订阅数据")
         }
     }
+
 
     func prepareDevelopmentDataIfRequested(referenceDate: LocalDate = .today) async throws {
         #if DEBUG

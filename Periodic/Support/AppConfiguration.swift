@@ -12,4 +12,11 @@ enum AppConfiguration {
             .appending(path: "Periodic", directoryHint: .isDirectory)
             .appending(path: "default.store")
     }
+
+    static var mcpCredentialURL: URL {
+        URL.applicationSupportDirectory
+            .appending(path: "Periodic", directoryHint: .isDirectory)
+            .appending(path: "MCP", directoryHint: .isDirectory)
+            .appending(path: "credential.json")
+    }
 }

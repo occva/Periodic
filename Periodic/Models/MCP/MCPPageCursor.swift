@@ -4,7 +4,7 @@ import Foundation
 struct MCPPageCursor: Codable, Sendable {
     let datasetID: UUID
     let datasetRevision: Int64
-    let clientID: UUID
+    let credentialID: UUID
     let toolName: String
     let querySignature: String
     let nextOffset: Int
@@ -42,7 +42,7 @@ struct MCPPageCursor: Codable, Sendable {
 
     func validate(
         metadata: AutomationDatasetMetadata,
-        clientID: UUID,
+        credentialID: UUID,
         toolName: MCPToolName,
         querySignature: String
     ) throws {
@@ -52,7 +52,7 @@ struct MCPPageCursor: Codable, Sendable {
         guard datasetRevision == metadata.revision else {
             throw MCPBusinessError(.cursorStale, message: "数据已变化，请重新发起查询。")
         }
-        guard self.clientID == clientID,
+        guard self.credentialID == credentialID,
               self.toolName == toolName.rawValue,
               self.querySignature == querySignature,
               nextOffset >= 0,
@@ -64,7 +64,7 @@ struct MCPPageCursor: Codable, Sendable {
     init(
         datasetID: UUID,
         datasetRevision: Int64,
-        clientID: UUID,
+        credentialID: UUID,
         toolName: MCPToolName,
         querySignature: String,
         nextOffset: Int,
@@ -72,7 +72,7 @@ struct MCPPageCursor: Codable, Sendable {
     ) {
         self.datasetID = datasetID
         self.datasetRevision = datasetRevision
-        self.clientID = clientID
+        self.credentialID = credentialID
         self.toolName = toolName.rawValue
         self.querySignature = querySignature
         self.nextOffset = nextOffset

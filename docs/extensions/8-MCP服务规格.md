@@ -1,6 +1,6 @@
 # MCP 服务完整 CRUD 规格与实现设计
 
-> 版本：1.2｜日期：2026-11-16｜状态：首版本机 MCP 服务已实现。
+> 版本：1.3｜日期：2026-12-03｜状态：本机 MCP 服务已实现；连接认证调整为共享 Bearer token 的目标设计。
 > 依赖：[需求文档](../requirement.md)、[架构说明](../architecture.md)、[扩展功能总则](README.md)、[AI 订阅助手规格](2-AI订阅助手规格.md)、[变更记录与安全撤销规格](6-变更记录与安全撤销规格.md)。
 
 ## 1. 决策摘要
@@ -15,12 +15,12 @@ Periodic 只提供 MCP，不提供独立 CLI。MCP 是面向 Claude、Cursor、C
 - App 继续持有唯一 `ModelContainer`、`DatabaseSession` 和业务写入权。
 - MCP 不直接打开 SwiftData 文件，不执行 SQL，不操作 `ModelContext`，不访问任意文件或 URL。
 - 服务提供 `readOnly`（只读版）与 `full`（完整版）两种全局访问模式；不是两个二进制、两个端口或两套实现。
-- 只读版只暴露查询与无副作用的本地计算；完整版在同一查询能力上增加 CRUD 提案工具。新增、修改、删除必须由用户批准：可在 Periodic 原生审批中心批准，也可由拥有 `operations.approve` scope 的客户端在用户对当前明确批次作出对话确认后代为批准。
-- 客户端不得把普通工具调用、模糊回复或历史确认冒充授权。代批准必须提交精确 operation IDs 和本次用户确认原文；Periodic 只保存绑定批次的确认摘要，不保存完整对话。
+- 只读版只暴露查询与无副作用的本地计算；完整版在同一查询能力上增加 CRUD 提案工具。新增、修改、删除必须在 Periodic 原生审批中心由用户批准，MCP 客户端不能代替用户批准或拒绝提案。
+- 所有本机 MCP 客户端和 agent 共用一份共享 Bearer token；token 只负责认证，不表达调用方身份或独立权限。Periodic 的全局 `readOnly` / `full` 模式是唯一能力开关。
 
 “完整 CRUD”在本规格中表示：当前正式数据模型中的全部用户可管理业务实体，都能通过 MCP 查询，并能由 MCP 发起新增、修改和删除提案；不表示暴露底层数据库、任意字段覆盖或无确认写入。
 
-两种模式共用同一 MCP 协议、DTO、查询服务、OAuth 鉴权、端点、客户端凭据格式和发布版本。`readOnly` 是完整版的严格子集；切换全局模式只改变可见和可调用的工具，不改变数据库 schema、端口、已有客户端凭据或查询结果语义。
+两种模式共用同一 MCP 协议、DTO、查询服务、共享 Bearer token、端点和发布版本。`readOnly` 是完整版的严格子集；切换全局模式只改变可见和可调用的工具，不改变数据库 schema、端口、token 值或查询结果语义。
 
 ## 2. 目标与非目标
 
@@ -40,7 +40,7 @@ Periodic 只提供 MCP，不提供独立 CLI。MCP 是面向 Claude、Cursor、C
 - 不提供 CLI、Shell 命令或 MCP 到 CLI 的转发层。
 - 不提供远程 MCP、局域网访问、账号、云中继或端口映射。
 - 不暴露 SQL、SwiftData schema、数据库路径、`ModelContext`、任意 selector 或任意文件访问。
-- 不允许客户端自行提交已经准备的数据库事务，也不提供永久 `--yes`、`force` 或跳过确认能力；`operations.approve` 只允许消费用户对当前明确批次的一次性确认。
+- 不允许客户端自行提交已经准备的数据库事务，也不提供 MCP 远程批准、永久 `--yes`、`force` 或跳过原生确认能力。
 - 不把订阅备注、付款备注、图片二进制或本地路径默认发送给 MCP 客户端。
 - 不把当前设置、周期报价和实际付款互相推导或覆盖。
 - 不把内置模板内容变成可编辑数据；只允许读取及修改其本地分类覆盖。
@@ -100,8 +100,8 @@ MCP 和 App UI 使用同一组业务规则，MCP 不获得例外：
 - 查询未来 7、15、30 天到期项目；
 - 查询与首页相同口径的总订阅、当前有效、已过期、待续费、各状态分类、分币种预估和基准币种近似换算；
 - 查询自建与内置模板、分类和分类覆盖，并从选定模板生成新订阅提案；
-- 在已授权时读取备注、付款备注、拼车成员和附件元数据；
-- 在已授权且由用户明确要求时搜索 Apple 图标候选，或在原生确认界面选择本地图片。
+- 使用有效共享 token 读取备注、付款备注、拼车成员、账号标识、管理网址和附件元数据边界内的字段；
+- 在全局模式为 `full` 且由用户明确要求时搜索 Apple 图标候选，或在原生确认界面选择本地图片。
 
 ### 5.2 新增
 
@@ -117,13 +117,13 @@ MCP 必须先读取对象与 revision，再提交字段级 patch。Periodic 显�
 
 ### 5.5 批量确认与回执
 
-提案创建后出现在 Periodic 的“MCP 待确认”中心。用户可在同一窗口切换全部待确认项，单项或批量批准/拒绝；拥有 `operations.approve` scope 的客户端也可在用户明确确认当前批次后代为提交批准/拒绝。确认后 App 立即执行，MCP 客户端通过操作状态工具取得每项真实回执。模型生成的自然语言不能冒充提交成功。
+提案创建后出现在 Periodic 的“MCP 待确认”中心。用户可在同一窗口切换全部待确认项，单项或批量批准/拒绝；MCP 客户端只能通过操作状态工具取得真实回执，不能批准或拒绝提案。模型生成的自然语言不能冒充提交成功。
 
 ## 6. 运行架构
 
 ```text
 MCP Client
-    │ Streamable HTTP + OAuth 2.1（客户端自动持有 Bearer 凭据）
+    │ Streamable HTTP + 共享 Bearer token
     ▼
 PeriodicMCPHTTPServer（仅 127.0.0.1）
     ▼
@@ -167,11 +167,10 @@ MCPProtocolRouter / ToolCatalog / Authorization
 
 ### 7.1 协议版本
 
-- 目标协议版本为 MCP `2026-07-28`。
-- HTTP 请求必须携带并校验 `MCP-Protocol-Version`、`Mcp-Method` 和需要时的 `Mcp-Name`。
-- 版本不匹配返回规范定义的 `UnsupportedProtocolVersionError`，不得猜测执行。
-- 若采用 SDK，只有明确支持目标版本并通过 MCP conformance 测试的固定版本才能进入发布构建。
-- 不得把支持旧版 Streamable HTTP 的 SDK描述为已经支持 `2026-07-28`；旧版协议兼容需单独测试和列入支持矩阵。
+- 服务原生支持 MCP `2026-07-28` 的 `server/discover`，并兼容标准 Streamable HTTP 客户端使用的 `2025-06-18` `initialize` 生命周期。
+- 首个 `initialize` 从 `params.protocolVersion` 协商版本，不要求 `MCP-Protocol-Version` header；后续标准请求可携带协商后的 `MCP-Protocol-Version`。
+- 不要求非标准 `Mcp-Method` 或 `Mcp-Name` header；method 和工具名只以 JSON-RPC body 为准。若 header 与 body 同时提供版本且冲突，则明确拒绝。
+- 不支持的版本返回规范定义的协议错误，不猜测执行；真实客户端兼容需列入支持矩阵并回归测试。
 
 ### 7.2 HTTP 端点
 
@@ -188,7 +187,7 @@ MCPProtocolRouter / ToolCatalog / Authorization
 
 - 每个请求都校验 Host，只接受当前配置端口上的 `127.0.0.1` 或 `localhost`。
 - `/mcp` 不允许任何带 `Origin` 的浏览器请求；原生 MCP 客户端通常不发送 `Origin`。
-- OAuth 授权页和同源状态轮询只接受当前 loopback 服务自身的 Origin，不开放跨源调用。
+- `/mcp` 不提供浏览器授权页面，也不接受浏览器跨源调用；连接凭据只能由用户在 Periodic 设置中生成。
 - 未来若支持浏览器客户端，必须由用户为具体 Origin 显式建立 allowlist；不支持通配符。
 - Origin 或 Host 不合法返回 HTTP 403，不进入 JSON-RPC 路由。
 
@@ -208,54 +207,69 @@ MCPProtocolRouter / ToolCatalog / Authorization
 ### 8.1 启用原则与模式
 
 - MCP 服务默认关闭；用户在设置中明确启用后才启动监听。
-- 全局访问模式默认 `readOnly`，可选 `readOnly` 或 `full`；它是所有 MCP 请求唯一的读写能力开关。
-- 启用服务不创建静态凭据，也不自动写剪贴板；用户只需把 `/mcp` 地址添加到客户端。
-- 客户端首次连接收到 OAuth challenge，自动完成元数据发现、动态注册、Authorization Code + PKCE，并在 Periodic 原生界面由用户确认权限。
-- 每个已授权客户端拥有独立凭据、访问模式和权限集合；设置页可查看并单独撤销。全局访问模式始终作为所有客户端权限的上限。
-- 客户端授权长期有效，App 或客户端重启不要求重新连接；只有用户在设置中手动撤销、全局降权或凭据失效才终止对应权限。
+- 全局访问模式默认 `readOnly`，可选 `readOnly` 或 `full`；它是所有 MCP 请求唯一的能力开关。
+- 启用服务不自动创建凭据。用户在设置页生成一份共享 Bearer token，再将端点和 token 配置到本机 MCP 管理器。
+- 所有本机 MCP 客户端和 agent 共用该 token，不按 Codex、Claude、Tern 或对话会话分别授权，也不维护 `.codex`、`.claude` 等调用方目录。
+- 共享 token 只证明调用方持有本机用户配置的秘密，不证明具体进程、模型、agent 或对话身份；审计和提案归属只能标记为当前共享凭据代次。
 - 将全局模式从 `full` 降为 `readOnly` 时，立即隐藏写提案工具、拒绝新写提案，并使所有尚未执行的待确认提案变为 `rejected`，原因 `ACCESS_MODE_DOWNGRADED`。
-- 从 `readOnly` 升为 `full` 只开放提案能力，不自动恢复旧提案，也不允许无确认写入。
+- 从 `readOnly` 升为 `full` 只开放提案能力，不自动恢复旧提案，也不允许无原生确认写入。
 
-### 8.2 OAuth 与客户端凭据
+### 8.2 共享凭据与七天滑动有效期
 
-- `/mcp` 未认证时返回带 `resource_metadata` 的 `WWW-Authenticate: Bearer` challenge。
-- 服务提供 Protected Resource Metadata、Authorization Server Metadata、动态客户端注册、Authorization Code + PKCE S256 和 token 兑换端点。
-- OAuth 授权页面只负责等待；批准或拒绝必须在 Periodic 原生界面完成，网页不能直接扩大权限。
-- access token 使用安全随机数生成至少 256 bit，使用 base64url 文本表示；每个客户端独立生成。
-- access token 只通过 OAuth token 响应返回一次，并只通过 `Authorization: Bearer <token>` 传递，不允许 query string、URL fragment 或工具参数。
-- Periodic 只在客户端授权记录中持久化 access token 的 SHA-256 摘要；原始 token 不进入 SwiftData、UserDefaults、`.periodicdata`、日志、崩溃信息、剪贴板、设置界面或普通持久文件，也不使用 Keychain，避免运行时系统密码授权。
-- 认证时计算请求 token 的摘要并固定时间比较；撤销客户端后对应摘要和等待中的提案立即失效。
-- 不含 token 摘要的旧客户端记录不迁移，升级后立即删除并要求客户端重新授权；服务不再读取旧 Keychain 项。
-- 401 响应不透露 token 是否存在或失效。
+- token 使用安全随机数生成至少 256 bit，使用 base64url 文本表示；同一时刻只存在一份有效共享 token。
+- 原始 token 只在生成或重新生成时展示一次。Periodic 将 SHA-256 摘要、凭据代次 ID、创建时间、最后使用时间、到期时间或撤销 tombstone 写入 App Sandbox 内权限为 `0600` 的独立凭据状态文件；不进入 SwiftData、UserDefaults、`.periodicdata`、日志、崩溃信息或普通诊断。
+- 凭据状态使用同目录临时文件执行写入、同步和原子替换，耐久提交成功后才更新 actor 内存；生成、续期、到期和撤销失败必须保留上一代有效状态并向用户报错。旧 `UserDefaults` 摘要只在升级时迁移一次并删除。
+- 用户可将原始 token 保存到 MCP 管理器的安全配置；需要文件方式时，只通过用户明确选择的保存位置导出一份权限为 `0600` 的共享凭据文件，不在源码仓库、App 包内或每个 agent 目录复制 token。
+- 新 token 的 `expiresAt` 初始为生成时间加 7 天。每次 Bearer token 成功认证后，把 `lastAccessedAt` 更新为当前时间，把 `expiresAt` 延长为当前时间加 7 天，并立即持久化摘要元数据；token 字符串本身不轮换，因此已配置客户端不会因续期断开。
+- 只有成功认证才能续期；缺失、错误、已撤销或已过期 token 均不续期。请求在认证后发生协议或业务错误仍视为本次凭据已使用。
+- 每次成功认证都立即持久化续期状态，确保 App 重启后仍以最后一次成功认证计算七天有效期；异常退出不得回退到更早的到期时间，也不得使已撤销、已过期或旧代次 token 恢复。
+- 连续 7 天没有成功认证后，凭据过期并返回 HTTP 401；过期 token 不会因再次请求自动恢复，用户必须在设置页重新生成并更新 MCP 管理器配置。
+- 重新生成会创建新的凭据代次和 token，旧 token 在下一请求立即失效；撤销会删除当前摘要。重新生成、撤销或到期都使该凭据代次尚未执行的待确认提案失效。
+- 认证使用固定时间摘要比较。无凭据、错误、撤销和过期统一返回 `WWW-Authenticate: Bearer realm="Periodic"`，响应正文不得泄露 token 是否曾存在；内部可使用 `CREDENTIAL_EXPIRED` 区分到期以支持设置页诊断。
 
-当前授权服务器与资源服务器同在 loopback HTTP origin，只服务本机客户端。`stdio` 不在当前实现范围；只有真实客户端兼容测试证明 Streamable HTTP 不可用时，才评估只做协议转发、不接触数据库的轻量桥接器。
+### 8.3 设置页与配置交付
 
-### 8.3 两种访问模式
+- 未生成凭据时显示“未配置”；MCP listener 可以运行，但所有 `/mcp` 请求返回 401。
+- 生成后显示状态、创建时间、最后使用时间和服务端到期时间。到期时间随有效请求更新，不从导出的静态文件反向读取。
+- 首次生成和重新生成时提供一次性 token、MCP 地址和通用 HTTP 配置；关闭展示后不能恢复原始 token，只能重新生成。
+- 显式复制或导出必须由用户触发，并提示 token 可访问全部当前 MCP 能力；不得自动写剪贴板、日志、通知或分析数据。
+- 设置页提供“重新生成”和“撤销”。两者都要说明现有客户端将立即断开、需要更新配置，并拒绝尚未执行的待确认提案。
+- 不再显示“待连接请求”“已授权应用”或 OAuth scope；设置页只管理一份共享凭据和一个全局访问模式。
+
+### 8.4 旧 OAuth 数据迁移
+
+- 这是干净切换，不保留 OAuth 兼容路由、动态注册、PKCE、授权码或 token 兑换端点。
+- 升级时删除旧 `mcpOAuthRegistrations` 和每客户端 `mcpClients` 记录，旧 OAuth access token 全部失效；由于旧记录只保存摘要，不能自动合并或恢复成共享 token。
+- 继续保留 MCP 启用状态、端口和全局访问模式；用户需在设置页生成新的共享 token。
+- 升级清理必须拒绝旧客户端尚未执行的待确认提案，且只执行一次；不得删除业务数据、改变数据库 schema 或静默降低全局模式。
+
+### 8.5 两种访问模式
 
 | 模式 | UI 名称 | 可用能力 | 禁止能力 |
 | --- | --- | --- | --- |
-| `readOnly` | 只读版 | 查询订阅/周期日志/付款/模板/分类、临期、首页总览、原币种预估、按授权读取敏感字段；默认只用缓存汇率 | 所有 `periodic_prepare_*`、待确认提案创建、业务写入、本地文件选择、Apple 图标下载落盘 |
-| `full` | 完整版 | 只读版全部能力，加订阅/周期日志/付款/模板/分类 CRUD 提案、停用/恢复、续费、从模板新增和图标选择；可选 `operations.approve` 支持用户对话确认后的批量代批准 | SQL、无用户确认写入、永久自动批准、系统权限修改、任意文件/URL、远程访问 |
+| `readOnly` | 只读版 | 查询订阅/周期日志/付款/模板/分类、临期、首页总览、原币种预估和当前规格允许的备注及访问元数据；默认只用缓存汇率 | 所有 `periodic_prepare_*`、待确认提案创建、业务写入、本地文件选择、Apple 图标下载落盘 |
+| `full` | 完整版 | 只读版全部能力，加订阅/周期日志/付款/模板/分类 CRUD 提案、停用/恢复、续费、从模板新增和图标选择 | SQL、MCP 远程批准、无用户原生确认写入、永久自动批准、系统权限修改、任意文件/URL、远程访问 |
 
 只读版的严格定义是“不得改变正式业务数据或受管文件”。`periodic_search_apple_icons` 会发起网络请求且生成选择 token，因此只在 `full` 模式可见；`periodic_get_overview` 的 `cachedOnly` 仍属于只读，`refreshIfNeeded` 只在 `full` 模式可用。
 
-`periodic_get_operation` 在只读模式仍可读取全局降权前已经完成的短期回执，但不能继续等待中或创建新提案。
+`periodic_get_operation` 在只读模式仍可读取全局降权前已经完成的短期回执，但不能继续等待中或创建新提案。所有 agent 共用一份凭据，因而也共享 operation 可见范围、并发和速率配额；产品不声称能按 agent 归因。
 
-### 8.4 全局能力边界
+### 8.6 全局能力边界
 
-- 客户端只能使用原生授权时批准的 scope；未批准的敏感字段或工具不出现在 `tools/list`，直接调用也被拒绝。
-- 全局 `readOnly` 会继续过滤所有要求完整模式的客户端 scope；全局 `full` 也不会自动补回客户端未获批准的 scope。
-- 客户端环境变量、工具参数和 prompt 不能扩大原生授权 scope 或当前全局模式。
-- 工具列表按“客户端 scope ∩ 全局模式”生成。权限或全局模式在请求处理中变化时，执行前重新加载并拒绝已不允许的调用。
-- `operations.approve` 必须在 OAuth 请求中明确列出；未指定 scope 时不申请此权限。Periodic 信任获授权客户端关于本次对话确认的声明，不能独立验证聊天内容。
+- 工具列表只按当前全局模式生成；token、调用方名称、环境变量、工具参数和 prompt 都不能扩大能力。
+- `readOnly` 暴露全部允许的读取权限；`full` 在其上增加提案和受控副作用权限，不再维护第二套每客户端 scope。
+- 权限或全局模式在请求处理中变化时，执行前重新加载并拒绝已不允许的调用。
+- MCP 不提供 `periodic_approve_operations`、`periodic_reject_operations` 或等价远程批准工具；所有正式写入只能由 Periodic 原生界面确认。
 
-### 8.5 资源限制
+### 8.7 资源限制
 
-- 单个 token 最多 4 个并发请求。
+- 共享 token 最多 4 个并发请求；所有 agent 合计使用同一配额。
 - 每分钟最多 60 个请求；写提案最多每 10 分钟 20 个。
-- HTTP 层最多保留 32 条连接；读取完整请求和发送响应各限 15 秒。超量连接直接关闭，不占用已认证客户端的请求配额。
+- HTTP 层最多保留 32 条连接；读取完整请求和发送响应各限 15 秒。超量连接直接关闭，不占用已认证请求配额。
 - 列表默认 50 条，客户端可请求 1 至 100 条。
 - 超限使用稳定错误码和 `retryAfterMilliseconds`，不排队无限增长。
+
+当前凭据和资源服务器同在 Periodic App 内，只服务本机客户端。`stdio` 不在当前实现范围；只有真实客户端兼容测试证明 Streamable HTTP 不可用时，才评估只做协议转发、不接触数据库的轻量桥接器。
 
 ## 9. 通用数据契约
 
@@ -333,7 +347,7 @@ Swift 解码层使用能区分 missing、null 和 value 的 `PatchField<Value>`�
 
 游标完整性由 HMAC 或 AEAD 保护，至少绑定：
 
-- client ID；
+- 共享凭据代次 ID；
 - dataset ID 与 dataset revision；
 - 工具名；
 - 筛选和排序参数摘要；
@@ -351,7 +365,7 @@ Swift 解码层使用能区分 missing、null 和 value 的 `PatchField<Value>`�
 | 工具 | 权限 | 说明 |
 | --- | --- | --- |
 | `periodic_get_capabilities` | 已认证 | 返回服务版本、DTO 版本、当前全局模式、数据范围和枚举 |
-| `periodic_get_operation` | 已认证 | 查询本客户端写提案状态与真实回执；只读版仅可读取已完成短期回执 |
+| `periodic_get_operation` | 已认证 | 查询当前共享凭据代次的写提案状态与真实回执；只读版仅可读取已完成短期回执 |
 
 `periodic_get_capabilities` 只返回稳定业务枚举和能力，不返回数据库路径、token、凭据摘要或内部 schema。
 
@@ -479,14 +493,13 @@ MCP 不能通过普通付款工具创建 `initial` 或 `renewal`；对应事实�
 - 选择模板只生成提案，确认前不创建订阅、周期或付款；
 - 模板图标按现有本地引用规则复用，不复制远端 URL；提案提交前模板变化或消失时返回冲突。
 
-### 11.4 敏感字段裁剪
+### 11.4 敏感字段边界
 
-
-- 没有 `notes.read`：完全省略 `note`、`paymentNote`、成员昵称和确认说明字段，不返回空字符串占位。
-- 没有 `payments.read`：不返回付款列表、付款数量之外的财务事实；订阅当前报价和首页周期费用预估仍属于订阅基本字段。
-- 付款附件仅返回 `attachmentCount`，即使有 `assets.metadata.read` 也不返回内部引用、内容哈希或附件 ID。
-- 永不返回图片二进制、绝对路径、沙盒路径、security-scoped bookmark、内部 artwork URL 或缓存 key。
-- 原生审批卡保留完整预览；MCP 准备结果与 `periodic_get_operation` 使用相同的读取权限裁剪，包括汇总行、变更摘要和前后明细。
+- 有效共享 token 在 `readOnly` 和 `full` 模式下使用同一读取 DTO，可读取规格明确列出的 `note`、`paymentNote`、成员昵称、账号标识和管理网址；不再按客户端 scope 裁剪字段。
+- 付款列表和财务事实属于只读能力；全局模式只决定能否创建变更提案，不改变读取结果语义。
+- 付款附件仅返回 `attachmentCount`，不返回内部引用、内容哈希或附件 ID。
+- 永不返回图片二进制、绝对路径、沙盒路径、security-scoped bookmark、内部 artwork URL、缓存 key 或其他本机秘密。
+- 原生审批卡保留完整预览；MCP 准备结果与 `periodic_get_operation` 使用相同的固定 DTO 边界，包括汇总行、变更摘要和前后明细。
 
 ### 11.5 坏数据
 
@@ -539,7 +552,7 @@ preparing
 准备阶段必须：
 
 1. 重新读取目标记录；
-2. 校验 token 权限和工具 allowlist；
+2. 校验共享 token 仍有效、凭据代次未变化、当前全局模式和工具 allowlist；
 3. 校验 dataset ID、expected revision 和父子关系；
 4. 使用正式 Domain 规则解析金额、日期、提醒和拼车；
 5. 生成 before/after 和级联预览；
@@ -547,23 +560,23 @@ preparing
 7. 将提案送入原生待确认中心；
 8. 返回 `awaitingUserConfirmation`，不写正式数据。
 
-工具目录使用同一份 schema 校验请求，未知字段在展开更新前拒绝。本客户端在保留期内原样重试同一个幂等键得到原提案或回执；用相同键提交不同参数会报错。
+工具目录使用同一份 schema 校验请求，未知字段在展开更新前拒绝。同一共享凭据代次在保留期内原样重试同一个幂等键得到原提案或回执；用相同键提交不同参数会报错。
 
 准备失败不创建半成品记录、图片、付款或变更事件。
 
-### 12.3 原生与对话确认
+### 12.3 原生确认
 
 确认卡必须展示：
 
-- 客户端名称、工具名、目标实体、operation ID 和过期时间；
+- 来源“本机 MCP”、工具名、目标实体、operation ID 和过期时间；
 - 字段级 before/after；
 - 删除级联、附件清理、通知变化和其他副作用；
 - 重复、重叠、清空字段、汇率与资源风险警告。
 
-原生审批中心在同一窗口展示全部待确认项，支持上一项/下一项、单项批准/拒绝、全部批准/拒绝。客户端代批准必须拥有 `operations.approve`，列出同一客户端自己的 1...50 个待确认 operation IDs，并携带用户本次确认原文；服务保存 operation IDs 与确认原文的 SHA-256 摘要作为来源证据。
+原生审批中心在同一窗口展示全部待确认项，支持上一项/下一项、单项批准/拒绝、全部批准/拒绝。批准和拒绝只能由用户在 Periodic 原生界面触发；MCP 不接收确认原文，也不提供远程批准工具。
 
 批量批准并发调度独立提案；每项执行前仍独立重新验证 dataset、revision、权限、关系和资源 token。冲突只影响对应项，批量回执逐项返回 `committed`、`conflicted`、`failed` 等真实状态。关闭原生审批窗口不自动批准，也不改变待确认状态。
-- 同一个 operation 只有取得执行权的一方能写入终态。批量拒绝也会逐项返回实际状态和错误；包含不属于本客户端的操作时，拒绝整个请求。
+- 同一个 operation 只有取得执行权的原生操作能写入终态；批量拒绝逐项返回实际状态和错误。
 - 原生窗口固定点击目标，不把已处理的提案替换成下一条。批量操作保留快照中的每个 ID，已处理项仍返回状态和原因。服务结束接收并回收已进入的请求后，拒绝余下待确认项。
 
 ### 12.4 执行阶段
@@ -591,9 +604,9 @@ preparing
 - `committed`：真实 entity IDs、new revisions、mutation ID 和清理状态；
 - `rejected` / `expired` / `conflicted`：稳定原因码；
 - `failed`：已回滚的用户可恢复错误；
-- `unknown`：回执已过保留期或不属于当前 client ID。
+- `unknown`：回执已过保留期或不属于当前共享凭据代次。
 
-客户端只能读取自己创建的 operation，不得枚举其他客户端提案。
+同一凭据代次下的所有本机 agent 可以读取该代次创建的 operation；重新生成、撤销或到期后不能读取或执行旧代次的等待中提案。
 
 ## 13. 各实体写入语义
 
@@ -681,11 +694,11 @@ MCP 最多读取资源元数据，不返回图片内容和路径。资源 ID 是
 - `appleSelectionToken`：使用 `periodic_search_apple_icons` 返回的候选 token；
 - 付款附件可以重排或移除已有引用，新附件仍由用户在原生界面选择。
 
-Apple 图标流程只在用户明确要求且客户端拥有 `appleIcons.search` 权限时运行。搜索参数只接受非空 term、`cn/us/jp/hk` country 和 1...30 limit，调用现有 Apple Search API。结果返回名称、开发者和预览所需的候选信息，但持久化提案只保存服务端签发、绑定 client ID/候选 artwork URL/过期时间的 5 分钟 `appleSelectionToken`；调用方不能提交任意 URL。用户确认时 App 重新验证 token，只允许 `mzstatic.com` HTTPS 内容，经 MIME、大小和图片解码校验后保存为本地图标引用。
+Apple 图标流程只在用户明确要求且全局模式为 `full` 时运行。搜索参数只接受非空 term、`cn/us/jp/hk` country 和 1...30 limit，调用现有 Apple Search API。结果返回名称、开发者和预览所需的候选信息，但持久化提案只保存服务端签发、绑定共享凭据代次 ID/候选 artwork URL/过期时间的 5 分钟 `appleSelectionToken`；调用方不能提交任意 URL。用户确认时 App 重新验证 token，只允许 `mzstatic.com` HTTPS 内容，经 MIME、大小和图片解码校验后保存为本地图标引用。
 
 如果提案要求本地图片，确认卡在用户完成系统文件选择前不能执行。文件选择使用现有 App Sandbox 入口和 security-scoped resource；取消选择不会写入正式数据。Apple 图标下载失败同样保留提案可重试或允许用户改选，不写入数据库。
 
-图片先经过格式、可解码性和大小校验，再取得草稿租约。数据库提交成功后保留实际引用；拒绝、过期、冲突或失败时释放并清理本次未提交资源。MCP 永远不能引用另一数据库或另一客户端猜测出的内部资源 key。
+图片先经过格式、可解码性和大小校验，再取得草稿租约。数据库提交成功后保留实际引用；拒绝、过期、冲突或失败时释放并清理本次未提交资源。MCP 永远不能引用另一数据库或另一凭据代次猜测出的内部资源 key。
 
 ## 15. 并发、幂等与事务
 
@@ -711,7 +724,7 @@ Apple 图标流程只在用户明确要求且客户端拥有 `appleIcons.search`
 
 ### 15.3 幂等
 
-- prepare 工具接受可选 `idempotencyKey`，作用域为 client ID + tool name。
+- prepare 工具接受可选 `idempotencyKey`，作用域为共享凭据代次 ID + tool name。
 - 同一 key 和相同 request digest 在 10 分钟内返回同一 operation。
 - 同一 key 配合不同参数返回 `IDEMPOTENCY_KEY_REUSED`。
 - 正式提交使用服务端 mutation ID 作为幂等键；重试返回原回执，不重复创建实体、付款、周期或变更事件。
@@ -750,6 +763,7 @@ Apple 图标流程只在用户明确要求且客户端拥有 `appleIcons.search`
 | 错误码 | 含义 |
 | --- | --- |
 | `AUTHENTICATION_REQUIRED` | 缺少或无效 token |
+| `CREDENTIAL_EXPIRED` | 共享 token 连续 7 天未成功认证；HTTP 对外仍使用统一 401 challenge |
 | `TOOL_NOT_ALLOWED` | 工具不属于当前服务能力 |
 | `ACCESS_MODE_READ_ONLY` | 当前全局模式为只读版，写提案或有副作用工具被拒绝 |
 | `ACCESS_MODE_DOWNGRADED` | 等待中的提案因全局模式降为只读版而失效 |
@@ -766,7 +780,7 @@ Apple 图标流程只在用户明确要求且客户端拥有 `appleIcons.search`
 | `POSSIBLE_DUPLICATE` | 需要用户确认的重复警告，不直接写入 |
 | `CURSOR_INVALID` | 游标无法验证或参数不匹配 |
 | `CURSOR_STALE` | 数据变化导致游标失效 |
-| `OPERATION_NOT_FOUND` | 操作不存在、不属于当前客户端或回执过期 |
+| `OPERATION_NOT_FOUND` | 操作不存在、不属于当前共享凭据代次或回执过期 |
 | `OPERATION_EXPIRED` | 提案过期 |
 | `OPERATION_REJECTED` | 用户拒绝 |
 | `CONFIRMATION_UNAVAILABLE` | App 无法展示确认界面 |
@@ -782,13 +796,13 @@ Apple 图标流程只在用户明确要求且客户端拥有 `appleIcons.search`
 
 设置新增独立“MCP”页面：
 
-- 总开关，默认关闭；启用时只启动本机服务，不生成或复制静态 token；
+- 总开关，默认关闭；启用时只启动本机服务，不自动生成 token；
 - 全局访问模式分段控件：只读版 / 完整版，默认只读版；切换到完整版前说明写工具仍逐次原生确认；
-- 当前监听地址和运行状态；地址可点击复制，客户端配置只需要该地址；
+- 当前监听地址和运行状态；地址可点击复制；
 - 端口编辑与冲突错误；
-- 待连接请求入口，显示客户端名称、回调地址和请求权限，并提供允许/拒绝；
-- 已授权应用列表，显示访问模式、权限数量和最近访问时间，并可单独撤销；
-- 明确说明首次连接由客户端自动执行 OAuth，用户不查看、不复制访问令牌；
+- 共享凭据状态，显示未配置/有效/已过期、创建时间、最后使用时间和到期时间；
+- “生成”“重新生成”“撤销”和一次性配置展示；原始 token 关闭后不能恢复；
+- 明确说明所有本机 agent 共用该 token、七天未使用会过期，重新生成或撤销会立即断开现有客户端；
 - 全局降为只读版前展示将失效的待确认提案数量，确认后立即降权；
 - “打开待确认中心”；只读版且无历史回执时隐藏该入口；
 - 最近失败的脱敏诊断；
@@ -798,7 +812,7 @@ Apple 图标流程只在用户明确要求且客户端拥有 `appleIcons.search`
 
 - 按等待中、已执行、已拒绝、已过期分组；
 - 等待中按创建时间排序；
-- 卡片显示客户端、工具、目标、字段差异、影响和警告；
+- 卡片显示来源“本机 MCP”、工具、目标、字段差异、影响和警告；
 - 只允许用户原生按钮确认或拒绝；
 - 已提交回执可打开相关订阅或模板；
 - App 激活时若有新提案，使用非破坏性提示；不强制抢占正在编辑的 sheet；
@@ -851,7 +865,7 @@ MCP Transport → MCP Router → Automation Service → Domain Service → Store
 
 - 只绑定 loopback，使用固定 `/mcp` POST 端点；
 - 显式实现 server/discover、tools/list、tools/call、通知 202、版本与能力校验；`2026-07-28` 不实现已移除的 initialize/initialized 握手；
-- 在 MCP 路由前实现 OAuth discovery、注册、授权和 token 端点，并为 `/mcp` 401 返回标准 challenge；
+- 在 MCP 路由前校验共享 Bearer token；未认证 `/mcp` 只返回普通 Bearer challenge，不提供 OAuth discovery、注册、浏览器授权或 token 兑换端点；
 - JSON-RPC、HTTP 与 MCP DTO 只存在于 MCP 模块，不渗透 Domain、Store 或持久化实体；
 - 保持独立协议 smoke test；以后切换官方 SDK 时不得改变工具名、权限、确认或数据响应契约；
 - 不引入外部网络请求、遥测、SSE 常驻连接或第二个数据库所有者。
@@ -868,7 +882,7 @@ MCP Transport → MCP Router → Automation Service → Domain Service → Store
 6. 新增 dataset revision 的持久化事实和事务更新入口。
 7. App UI 调用方迁移到统一 Service，证明 MCP 和 UI 使用相同写入路径。
 8. 增加 `MutationSource.mcp`；变更记录功能尚未实现时先保留明确扩展点，不伪造审计成功。
-9. 增加 MCP 设置、OAuth 授权状态机与每客户端 token 摘要服务。
+9. 增加 MCP 设置、共享 token 摘要、七天滑动有效期与旧 OAuth 数据清理。
 10. 最后接入 HTTP Server 和 MCP tool router。
 
 不得先让 MCP 直接调用现有 Store，再把领域 Service、通知和资源清理留作后续。
@@ -878,7 +892,7 @@ MCP Transport → MCP Router → Automation Service → Domain Service → Store
 允许记录：
 
 - request ID、operation ID；
-- client ID 短前缀；
+- 共享凭据代次 ID 短前缀；
 - tool name；
 - 状态、耗时、结果数量、错误码；
 - 是否请求/完成原生确认。
@@ -892,7 +906,7 @@ MCP Transport → MCP Router → Automation Service → Domain Service → Store
 - 图片路径、数据库路径、请求完整 JSON；
 - before/after 完整载荷。
 
-未来变更记录启用后，MCP mutation 使用 source=`mcp`，origin 只保存 client ID、operation ID 和 tool name 的稳定引用，不保存 prompt、模型回复或 token。
+未来变更记录启用后，MCP mutation 使用 source=`mcp`，origin 只保存共享凭据代次 ID、operation ID 和 tool name 的稳定引用，不保存 prompt、模型回复或 token。
 
 ## 22. 测试策略
 
@@ -941,38 +955,36 @@ MCP Transport → MCP Router → Automation Service → Domain Service → Store
 
 ### 22.3 鉴权与安全
 
-- 服务默认关闭；
-- 只绑定 IPv4 loopback；
-- 远程 bind 请求拒绝；
-- 缺失、错误或已撤销 token 返回 401；
-- token 不出现在日志、错误、设置界面或剪贴板；
-- Host/Origin/DNS rebinding 检查；
-- 工具列表随全局模式变化；
-- 同一 OAuth 客户端只能读取由该客户端创建的 operation；
-- 未认证 `/mcp` 返回 Protected Resource Metadata challenge，客户端可完成动态注册、PKCE 授权和 token 兑换；
-- 用户批准前不创建 access token；撤销客户端后其 token 与等待中提案立即失效；
-- 旧静态 token 记录被删除且不能继续认证；
-- 服务全局模式默认只读版；
-- 只读版 tools/list 不含任何 `periodic_prepare_*`、Apple 图标搜索或汇率刷新能力；直接调用返回 `ACCESS_MODE_READ_ONLY`；
+- 服务默认关闭，只绑定 IPv4 loopback，远程 bind 请求拒绝；
+- 未生成凭据时 `/mcp` 返回 401；缺失、错误、已撤销或已过期 token 返回相同 Bearer challenge；
+- token 原文不进入持久化记录、日志、错误、通知、崩溃信息或自动剪贴板写入；
+- Host、Origin 和 DNS rebinding 检查；
+- 生成的摘要可在 App 重启后认证，原始 token 无法从持久化状态恢复；
+- 新 token 初始有效 7 天，成功认证把到期时间滑动到当前时间加 7 天、立即持久化且不改变 token 值；失败认证、App 启动、打开设置和全局模式切换均不续期；
+- App 在成功认证后立即重启仍保留最新到期时间，异常退出不能使已撤销、已过期或旧代次 token 恢复；
+- 连续 7 天未使用后返回 401；过期 token 不能自行恢复，重新生成后旧 token 下一请求立即失效；
+- 所有 agent 共用凭据代次、operation 可见范围、并发和速率配额，不按 agent 归因；
+- 旧 OAuth registrations、clients 和待确认提案按迁移规则清理，旧 OAuth 路径返回 404；
+- 服务全局模式默认只读版，工具列表随全局模式变化；
+- 只读版 `tools/list` 不含任何 `periodic_prepare_*`、Apple 图标搜索或汇率刷新能力；直接调用返回 `ACCESS_MODE_READ_ONLY`；
 - 只读版可以查询付款、周期日志、首页总览和缓存汇率，且任何调用都不改变 dataset revision、受管文件或正式数据；
-- 完整版显示全部 CRUD 提案工具，但每次写入仍要求原生确认；
-- 客户端不能通过 token、scope、参数或 prompt 改变全局模式或扩大原生批准权限；
+- 完整版显示全部 CRUD 提案工具，但不显示远程批准/拒绝工具，每次写入仍要求 Periodic 原生确认；
 - full → readOnly 立即拒绝并终止等待中的未执行提案，已提交事务不被中断；readOnly → full 不恢复旧提案；
-- 两种模式共用一个端点和 OAuth 凭据格式，切换不重启服务、不迁移数据库；
+- 两种模式共用一个端点和共享 token，切换不重启服务、不更换 token、不迁移数据库；
 - 请求体、响应体、并发和速率限制；
 - 伪造 cursor、requestState、operation ID 和 revision 失败关闭；
-- 权限在提案确认期间撤销后执行被拒绝。
+- 凭据在提案确认期间撤销、过期或重新生成后，执行被拒绝。
 
-### 22.4 协议与授权
+### 22.4 协议与连接
 
-- MCP server/discover、tools/list、tools/call；`2026-07-28` 不发送 initialize；
-- 协议版本和必需 headers；
+- 标准 `initialize` / `notifications/initialized`、`tools/list`、`tools/call`，以及 `2026-07-28` `server/discover` 兼容路径；
+- 首包无 `MCP-Protocol-Version` header、后续协商版本 header、协议版本冲突和不支持版本；
 - JSON 与请求范围 SSE；
 - Streamable HTTP disconnect cancellation；
-- OAuth Protected Resource Metadata、Authorization Server Metadata、DCR、PKCE S256、`state` 与 `iss`；
+- 普通 Bearer challenge、共享 token 配置和旧 OAuth 路径 404；
 - 标准错误与业务错误区分；
 - 官方 conformance suite；
-- Claude、Cursor、Codex 各至少一个受支持版本的真实连接 smoke test。
+- Claude、Cursor、Codex 各至少一个受支持版本的真实连接 smoke test，并验证新 agent 会话复用同一凭据时不出现授权页面。
 
 ### 22.5 并发与多窗口
 
@@ -996,10 +1008,10 @@ MCP Transport → MCP Router → Automation Service → Domain Service → Store
 
 | 编号 | 场景 | 通过条件 |
 | --- | --- | --- |
-| MCP-AC-01 | 默认安装 | MCP 关闭，无监听端口，无静态 token |
-| MCP-AC-02 | 首次连接 | 客户端只配置 MCP 地址；自动进入 OAuth，Periodic 批准后可连接，App 退出后连接失败 |
+| MCP-AC-01 | 默认安装 | MCP 关闭，无监听端口，无共享凭据 |
+| MCP-AC-02 | 首次连接 | 用户在 Periodic 生成共享 token，并把地址和 Bearer token 配置到 MCP 管理器；无需 OAuth 或浏览器授权，App 退出后连接失败 |
 | MCP-AC-03 | 未授权工具 | 不出现在 tools/list；直接调用也返回拒绝 |
-| MCP-AC-04 | 查询订阅 | 分页、筛选、排序和 revision 正确，不泄露未授权字段 |
+| MCP-AC-04 | 查询订阅 | 分页、筛选、排序和 revision 正确，不泄露规格禁止字段 |
 | MCP-AC-05 | 完整读取 | 订阅、周期、付款、模板、分类和覆盖均可按稳定 ID 读取 |
 | MCP-AC-06 | 新建订阅 | 原生确认前无写入；确认后按规则生成订阅及可选历史/付款 |
 | MCP-AC-07 | 修改订阅 | 显示字段差异；stale revision 不覆盖新数据 |
@@ -1013,7 +1025,7 @@ MCP Transport → MCP Router → Automation Service → Domain Service → Store
 | MCP-AC-15 | 订阅删除 | 确认展示真实级联影响；数据库原子删除，资源清理可重试 |
 | MCP-AC-16 | 用户拒绝或提案过期 | 正式数据、图片和通知均不变化 |
 | MCP-AC-17 | 确认期间数据变化 | 提案变为 conflicted，不强制执行 |
-| MCP-AC-18 | Token 轮换/撤销 | 下一请求立即失效，待确认提案不能继续执行 |
+| MCP-AC-18 | Token 重新生成/撤销 | 旧 token 下一请求立即失效，旧凭据代次的待确认提案不能继续执行 |
 | MCP-AC-19 | 网络边界 | 非 loopback、错误 Host、非法 Origin 和无 token 请求全部拒绝 |
 | MCP-AC-20 | App 存储失败 | MCP 返回明确错误，现有数据保留，不切换内存库 |
 | MCP-AC-21 | 客户端取消 | 未提交工作停止；已开始事务完成或回滚，不部分保存 |
@@ -1029,9 +1041,12 @@ MCP Transport → MCP Router → Automation Service → Domain Service → Store
 | MCP-AC-31 | 只读版完整查询 | 可查询订阅、周期日志、付款、模板、临期、首页和缓存换算，dataset revision 与受管文件均不变化 |
 | MCP-AC-32 | 完整版写入 | 开放的 CRUD 只生成提案；原生确认前无写入，确认后复用正式事务 |
 | MCP-AC-33 | 全局模式 | 全局只读时直接调用写工具返回 `ACCESS_MODE_READ_ONLY` |
-| MCP-AC-34 | 动态降权 | full 降为 readOnly 后工具列表立即收缩，等待提案以 `ACCESS_MODE_DOWNGRADED` 失效，已有客户端凭据只能继续读取 |
+| MCP-AC-34 | 动态降权 | full 降为 readOnly 后工具列表立即收缩，等待提案以 `ACCESS_MODE_DOWNGRADED` 失效，共享 token 只能继续读取 |
 | MCP-AC-35 | 动态升权 | readOnly 升为 full 后显示完整提案工具，但旧提案不恢复且仍需逐次原生确认 |
-| MCP-AC-36 | 双模式单实现 | 模式切换不更换端点、token、数据库或协议版本，查询结果契约保持一致 |
+| MCP-AC-36 | 双模式单实现 | 模式切换不更换端点、共享 token、数据库或协议版本，查询结果契约保持一致 |
+| MCP-AC-37 | 七天滑动有效期 | 生成后有效 7 天；每次成功认证续期 7 天且 token 值不变，连续 7 天未使用后必须重新生成 |
+| MCP-AC-38 | 多 agent 复用 | 新 agent 会话复用同一 MCP 管理器配置即可连接，不出现授权页面；所有 agent 共享 operation、并发和速率边界 |
+| MCP-AC-39 | OAuth 清理 | 旧 OAuth token、registrations 和 clients 失效，OAuth discovery、注册、授权和兑换路径均不可用 |
 
 ## 24. 实施阶段
 
@@ -1052,14 +1067,14 @@ MCP Transport → MCP Router → Automation Service → Domain Service → Store
 
 完成标准：不开放网络也可通过集成测试走完 prepare → native approval simulation → commit。
 
-### 阶段 C：MCP 与本机 HTTP
+### 阶段 C：共享凭据与本机 HTTP
 
-- 引入并锁定兼容 SDK；
-- 实现 listener、Bearer auth、Host/Origin、限流和取消；
-- 增加设置页、token 摘要和 client 管理；
-- 增加 `network.server` entitlement。
+- 实现 listener、共享 Bearer auth、Host/Origin、限流和取消；
+- 增加设置页、token 摘要、七天滑动有效期和旧 OAuth 一次性清理；
+- 移除 OAuth 路由、每客户端权限和 MCP 远程批准；
+- 保留 `network.server` entitlement。
 
-完成标准：官方 conformance 与真实客户端 smoke test 通过。
+完成标准：协议定向测试、真实客户端 smoke test 和新 agent 会话复用验证通过。
 
 ### 阶段 D：发布与兼容
 
@@ -1073,7 +1088,7 @@ MCP Transport → MCP Router → Automation Service → Domain Service → Store
 | 风险 | 决策 |
 | --- | --- |
 | 独立进程直接打开 SwiftData 导致并发和沙盒问题 | 不采用；App 本体托管 MCP |
-| 新增本地 HTTP server 扩大攻击面 | 默认关闭、loopback、per-client token、Host/Origin 校验、限流 |
+| 新增本地 HTTP server 扩大攻击面 | 默认关闭、loopback、共享高熵 token、Host/Origin 校验、限流 |
 | 模型绕过确认 | MCP 只能准备提案；执行由原生 UI 按钮触发 |
 | UI 与 MCP 两套业务规则漂移 | 先收敛统一 Domain Service，再接 MCP |
 | SDK 协议版本落后 | 固定版本前做兼容门禁和 conformance，不虚报支持 |
@@ -1081,6 +1096,8 @@ MCP Transport → MCP Router → Automation Service → Domain Service → Store
 | 图片经 MCP 泄露或撑大上下文 | 不返回二进制/路径，不接受 base64；本地选择留在 App |
 | 提案等待造成客户端超时 | prepare 立即返回 operation ID；状态通过独立工具查询 |
 | App 必须运行 | 明确产品约束，换取唯一数据库所有者和原生确认 |
+| 所有 agent 共用 token，无法按调用方归因 | 明确这是单机单用户能力边界；只记录共享凭据代次，写入始终要求原生确认 |
+| token 泄露后可被本机其他进程使用 | token 只展示一次、服务端只存摘要、七天滑动到期、支持立即重新生成或撤销 |
 | 当前周期缺少独立 revision | 实现前完成 schema 迁移，不用弱比较长期替代 |
 
 ## 26. 外部规范与调研依据
@@ -1091,24 +1108,24 @@ MCP Transport → MCP Router → Automation Service → Domain Service → Store
 - [MCP Pagination](https://modelcontextprotocol.io/specification/2026-07-28/server/utilities/pagination)
 - [MCP Multi Round-Trip Requests](https://modelcontextprotocol.io/specification/2026-07-28/basic/patterns/mrtr)
 - [MCP Cancellation](https://modelcontextprotocol.io/specification/2026-07-28/basic/patterns/cancellation)
-- [MCP Authorization](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization)
 - [MCP Security Best Practices](https://modelcontextprotocol.io/specification/2026-07-28/basic/security_best_practices)
 - [官方 MCP Swift SDK](https://github.com/modelcontextprotocol/swift-sdk)
 - [Apple App Sandbox network.server entitlement](https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.security.network.server)
 - [Apple CryptoKit SHA256](https://developer.apple.com/documentation/cryptokit/sha256)
 - [DBX MCP Server](https://github.com/t8y2/dbx/tree/main/packages/mcp-server)
-- [DBX Rust 模块边界](https://github.com/t8y2/dbx/blob/main/crates/ARCHITECTURE.md)
+- [DBX HTTP bearer 与 token file 实现](https://github.com/t8y2/dbx/blob/main/crates/dbx-mcp/src/runtime.rs)
+- [Calends MCP Bearer token 实现](https://github.com/imetn/calends/blob/main/worker/ai/mcp.ts)
 
-DBX 的可借鉴点是共享核心、静态工具目录、每次请求重新加载权限、高风险确认后再校验以及失败关闭；Periodic 不复制 DBX 的任意 SQL、Full access 或独立进程直开业务数据库模式。
+DBX 与 Calends 的可借鉴点是本机/自托管 HTTP 使用固定 Bearer token、连接配置跨 agent 会话持久化、服务端只保存或加载受控凭据、每次请求重新校验权限以及失败关闭。Periodic 在此基础上采用单一共享 token、七天滑动有效期和原生写入确认，不复制 DBX 的任意 SQL、Full access 或独立进程直开业务数据库模式。
 
 ## 27. 实现落点
 
 - `Services/MCP/`：Streamable HTTP、JSON-RPC 路由、静态工具目录、认证、限流、查询适配与两阶段写入协调。
 - `Models/MCP/`：访问策略、协议值、游标、操作回执、错误码及对外 DTO。
-- `Features/MCP/` 与 `Views/MCP/`：服务设置、OAuth 连接确认、已授权应用管理、待确认队列和原生确认窗口。
+- `Features/MCP/` 与 `Views/MCP/`：服务设置、共享凭据一次性展示/重置、待确认队列和原生确认窗口。
 - `AppServices` 继续装配唯一业务 Store；MCP 只调用查询服务和正式写入事务，不持有第二个 `ModelContainer`。
 - `AppSchemaV7` 为周期、付款、模板和分类增加独立 revision，迁移只补默认 revision，不改写业务字段；V2–V6 使用冻结的历史模型快照，后续字段变更不得改变既有 schema checksum。
 - 金额输入使用十进制主单位字符串，对外 revision 使用十进制字符串；所有响应携带 `datasetID` 与 `datasetRevision`。
-- 自动化验证覆盖工具权限/Schema、提案幂等与过期、完整 OAuth/PKCE HTTP 连接，以及“确认前不写入、确认后提交”的创建订阅路径。
+- 自动化验证覆盖工具权限/Schema、提案幂等与过期、共享 Bearer token HTTP 连接、七天滑动续期和旧 OAuth 清理，以及“确认前不写入、确认后提交”的创建订阅路径。
 
 协议实现直接基于 Foundation 与 Network，未引入额外 Swift SDK 依赖；外部契约仍固定为本规格定义的 MCP 版本和 Streamable HTTP 端点。

@@ -34,8 +34,7 @@ struct MCPPreviewDetail: Codable, Equatable, Sendable, ExpressibleByStringInterp
 
 struct MCPMutationOperation: Codable, Identifiable, Sendable {
     let id: UUID
-    let clientID: UUID
-    let clientName: String
+    let credentialID: UUID
     let toolName: MCPToolName
     let idempotencyKey: UUID
     let summary: String
@@ -47,8 +46,6 @@ struct MCPMutationOperation: Codable, Identifiable, Sendable {
     let createdAt: Date
     let expiresAt: Date
     let decidedAt: Date?
-    let decisionSource: MCPApprovalDecisionSource?
-    let confirmationDigest: String?
     let rejectionReason: String?
     let resultData: Data?
     let errorCode: MCPBusinessErrorCode?
@@ -69,8 +66,6 @@ struct MCPOperationReceipt: Codable, Sendable {
     let impactDetails: [String]
     let warnings: [String]
     let expiresAt: Date
-    let decisionSource: MCPApprovalDecisionSource?
-    let confirmationDigest: String?
     let result: MCPJSONValue?
     let error: MCPErrorEnvelope?
 }

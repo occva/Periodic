@@ -1,109 +1,282 @@
-import CryptoKit
 import Foundation
 import Testing
 @testable import Periodic
 
+private final class MCPTestClock: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: Date
+
+    init(_ value: Date) {
+        self.value = value
+    }
+
+    func now() -> Date {
+        lock.lock()
+        defer { lock.unlock() }
+        return value
+    }
+
+    func advance(_ interval: TimeInterval) {
+        lock.lock()
+        value = value.addingTimeInterval(interval)
+        lock.unlock()
+    }
+}
+
+private func makeMCPTestCredentialStore() -> (store: MCPSharedCredentialStore, root: URL) {
+    let root = FileManager.default.temporaryDirectory
+        .appending(path: "PeriodicCredentialTests-\(UUID().uuidString)", directoryHint: .isDirectory)
+    return (
+        MCPSharedCredentialStore(url: root.appending(path: "credential.json")),
+        root
+    )
+}
+
 private func issueFullMCPTestCredential(
     _ authorization: MCPAuthorizationService
-) async throws -> (credential: MCPClientRecord, token: String) {
-    let issued = try await authorization.issueCredential(
-        name: "Periodic Tests",
-        mode: .full,
-        permissions: Set(MCPPermission.allCases)
-    )
-    return (issued.client, issued.token)
+) async throws -> (credential: MCPSharedCredential, token: String) {
+    await authorization.setGlobalMode(.full)
+    let issue = try await authorization.issueSharedCredential()
+    return (issue.credential, issue.token)
 }
 
 struct MCPAccessPolicyTests {
-    @Test func globalReadOnlyDowngradesFullClientAndRemovesWriteScopes() {
-        let policy = MCPAccessPolicy(
-            globalMode: .readOnly,
-            clientMode: .full,
-            permissions: [.recordsRead, .paymentsRead, .recordsPropose, .destructivePropose]
-        )
+    @Test func globalReadOnlyRemovesWriteCapabilities() {
+        let policy = MCPAccessPolicy(globalMode: .readOnly)
 
         #expect(policy.effectiveMode == .readOnly)
-        #expect(policy.effectivePermissions == [.recordsRead, .paymentsRead])
+        #expect(
+            policy.effectivePermissions
+                == Set(MCPPermission.allCases.filter { !$0.requiresFullMode })
+        )
         #expect(!MCPToolContracts.contract(for: .prepareUpdateSubscription).isAvailable(under: policy))
         #expect(MCPToolContracts.contract(for: .listPayments).isAvailable(under: policy))
     }
 
     @MainActor
-    @Test func oauthCredentialUsesClientPermissionsAndGlobalAccessMode() async throws {
+    @Test func sharedCredentialPersistsDigestAndUsesGlobalAccessMode() async throws {
         let suiteName = "PeriodicTests.MCPAuthorization.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suiteName))
         defer { defaults.removePersistentDomain(forName: suiteName) }
-        let authorization = MCPAuthorizationService(defaults: MCPUserDefaults(defaults))
-        let (credential, token) = try await issueFullMCPTestCredential(authorization)
-        let persistedClients = try #require(defaults.data(forKey: PreferenceKey.mcpClients))
-        #expect(!String(decoding: persistedClients, as: UTF8.self).contains(token))
+        let credentialStore = makeMCPTestCredentialStore()
+        defer { try? FileManager.default.removeItem(at: credentialStore.root) }
+        let authorization = MCPAuthorizationService(
+            defaults: MCPUserDefaults(defaults),
+            credentialStore: credentialStore.store
+        )
+        let issued = try await authorization.issueSharedCredential()
+        let persisted = try Data(contentsOf: credentialStore.store.url)
+        #expect(!String(decoding: persisted, as: UTF8.self).contains(issued.token))
         await #expect(throws: MCPBusinessError.self) {
-            _ = try await authorization.authenticate(bearerToken: token + "-invalid")
+            _ = try await authorization.authenticate(bearerToken: issued.token + "-invalid")
         }
 
-        let reloadedAuthorization = MCPAuthorizationService(defaults: MCPUserDefaults(defaults))
-        let readOnly = try await reloadedAuthorization.authenticate(bearerToken: token)
-        #expect(readOnly.policy.effectiveMode == .readOnly)
-        #expect(
-            readOnly.policy.effectivePermissions
-                == Set(MCPPermission.allCases.filter { !$0.requiresFullMode })
+        let reloadedAuthorization = MCPAuthorizationService(
+            defaults: MCPUserDefaults(defaults),
+            credentialStore: credentialStore.store
         )
+        let readOnly = try await reloadedAuthorization.authenticate(bearerToken: issued.token)
+        #expect(readOnly.credential.id == issued.credential.id)
+        #expect(readOnly.policy.effectiveMode == .readOnly)
 
         await reloadedAuthorization.setGlobalMode(.full)
         let full = try await reloadedAuthorization.reauthorize(
-            clientID: credential.id,
+            credentialID: issued.credential.id,
             tool: .prepareCreateSubscription
         )
         #expect(full.policy.effectiveMode == .full)
         #expect(full.policy.effectivePermissions == Set(MCPPermission.allCases))
 
-        try await reloadedAuthorization.revokeClient(id: credential.id)
+        try await reloadedAuthorization.revokeSharedCredential()
         await #expect(throws: MCPBusinessError.self) {
-            _ = try await reloadedAuthorization.authenticate(bearerToken: token)
+            _ = try await reloadedAuthorization.authenticate(bearerToken: issued.token)
+        }
+        #expect(try credentialStore.store.load()?.credential == nil)
+    }
+
+    @MainActor
+    @Test func failedCredentialPersistenceDoesNotAdvanceMemoryState() async throws {
+        let suiteName = "PeriodicTests.MCPPersistenceFailure.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let root = FileManager.default.temporaryDirectory
+            .appending(path: "PeriodicCredentialFailureTests-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = MCPSharedCredentialStore(
+            url: root.appending(path: "credential.json"),
+            writeData: { _, _ in throw POSIXError(.EIO) }
+        )
+        let authorization = MCPAuthorizationService(
+            defaults: MCPUserDefaults(defaults),
+            credentialStore: store
+        )
+
+        await #expect(throws: POSIXError.self) {
+            _ = try await authorization.issueSharedCredential()
+        }
+        #expect(try await authorization.sharedCredential() == nil)
+    }
+
+    @Test func atomicCredentialWriteReportsDirectorySyncFailure() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appending(path: "PeriodicDirectorySyncTests-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        #expect(throws: POSIXError.self) {
+            try SecureAtomicFileWriter.write(
+                Data("credential".utf8),
+                to: root.appending(path: "credential.json"),
+                createsParentDirectory: true,
+                synchronizeDirectory: { _ in throw POSIXError(.EIO) }
+            )
         }
     }
 
     @MainActor
-    @Test func credentialWithoutDigestIsRemovedInsteadOfMigrated() async throws {
+    @Test func successfulAuthenticationSlidesExpiryWithoutRotatingToken() async throws {
+        let suiteName = "PeriodicTests.MCPSlidingExpiry.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let clock = MCPTestClock(Date(timeIntervalSince1970: 2_000_000_000))
+        let credentialStore = makeMCPTestCredentialStore()
+        defer { try? FileManager.default.removeItem(at: credentialStore.root) }
+        let authorization = MCPAuthorizationService(
+            defaults: MCPUserDefaults(defaults),
+            credentialStore: credentialStore.store,
+            now: { clock.now() }
+        )
+        let issued = try await authorization.issueSharedCredential()
+
+        clock.advance(6 * 24 * 60 * 60)
+        let authenticated = try await authorization.authenticate(bearerToken: issued.token)
+        #expect(
+            authenticated.credential.expiresAt
+                == clock.now().addingTimeInterval(MCPAuthorizationService.credentialLifetime)
+        )
+
+        let reloadedAfterUse = MCPAuthorizationService(
+            defaults: MCPUserDefaults(defaults),
+            credentialStore: credentialStore.store,
+            now: { clock.now() }
+        )
+        let persistedAfterUse = try await reloadedAfterUse.authenticate(bearerToken: issued.token)
+        #expect(persistedAfterUse.credential.expiresAt == authenticated.credential.expiresAt)
+
+        clock.advance(MCPAuthorizationService.credentialLifetime + 1)
+        do {
+            _ = try await authorization.authenticate(bearerToken: issued.token)
+            Issue.record("连续七天未使用的共享凭据必须过期")
+        } catch let error as MCPBusinessError {
+            #expect(error.code == .credentialExpired)
+        }
+        #expect(try await authorization.sharedCredential()?.expiredAt != nil)
+    }
+
+    @MainActor
+    @Test func legacyOAuthStateIsRemovedOnce() async throws {
         let suiteName = "PeriodicTests.MCPLegacyAuthorization.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suiteName))
         defer { defaults.removePersistentDomain(forName: suiteName) }
-        let legacy = MCPClientRecord(
-            id: UUID(),
-            name: "Legacy",
-            mode: .full,
-            permissions: Set(MCPPermission.allCases),
-            isEnabled: true,
-            authorizationKind: .oauth,
-            tokenDigest: nil,
-            createdAt: .now,
-            lastAccessedAt: nil
-        )
-        defaults.set(
-            try JSONEncoder().encode([legacy]),
-            forKey: PreferenceKey.mcpClients
-        )
-        let authorization = MCPAuthorizationService(defaults: MCPUserDefaults(defaults))
+        let credentialStore = makeMCPTestCredentialStore()
+        defer { try? FileManager.default.removeItem(at: credentialStore.root) }
+        defaults.set(Data([1, 2, 3]), forKey: PreferenceKey.mcpClients)
+        defaults.set(Data([4, 5, 6]), forKey: PreferenceKey.mcpOAuthRegistrations)
 
-        #expect(try await authorization.clientRecords().isEmpty)
-        await #expect(throws: MCPBusinessError.self) {
-            _ = try await authorization.authenticate(bearerToken: "invalid")
-        }
+        let authorization = MCPAuthorizationService(
+            defaults: MCPUserDefaults(defaults),
+            credentialStore: credentialStore.store
+        )
+
+        #expect(try await authorization.sharedCredential() == nil)
+        #expect(defaults.data(forKey: PreferenceKey.mcpClients) == nil)
+        #expect(defaults.data(forKey: PreferenceKey.mcpOAuthRegistrations) == nil)
+        #expect(defaults.bool(forKey: PreferenceKey.completedMCPSharedCredentialMigration))
     }
 
-    @Test func fullToolCatalogRequiresEverySensitiveScope() {
-        let policy = MCPAccessPolicy(
-            globalMode: .full,
-            clientMode: .full,
-            permissions: [.recordsRead, .recordsPropose]
+    @MainActor
+    @Test func userDefaultsSharedCredentialMigratesToSecureFile() async throws {
+        let suiteName = "PeriodicTests.MCPSharedCredentialMigration.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let credentialStore = makeMCPTestCredentialStore()
+        defer { try? FileManager.default.removeItem(at: credentialStore.root) }
+        let legacy = MCPSharedCredential(
+            id: UUID(),
+            tokenDigest: Data(repeating: 7, count: 32),
+            createdAt: .now,
+            lastAccessedAt: nil,
+            expiresAt: .now.addingTimeInterval(60),
+            expiredAt: nil
         )
-        let names = Set(MCPToolCatalog.tools(for: policy).map(\.name))
+        defaults.set(try JSONEncoder().encode(legacy), forKey: PreferenceKey.mcpSharedCredential)
+
+        let authorization = MCPAuthorizationService(
+            defaults: MCPUserDefaults(defaults),
+            credentialStore: credentialStore.store
+        )
+
+        #expect(try await authorization.sharedCredential()?.id == legacy.id)
+        #expect(try credentialStore.store.load()?.credential?.id == legacy.id)
+        #expect(defaults.data(forKey: PreferenceKey.mcpSharedCredential) == nil)
+    }
+
+    @Test func fullToolCatalogUsesGlobalCapabilitiesAndOmitsRemoteApproval() throws {
+        let policy = MCPAccessPolicy(globalMode: .full)
+        let tools = MCPToolCatalog.tools(for: policy)
+        let names = Set(tools.map(\.name))
 
         #expect(names.contains(MCPToolName.searchSubscriptions.rawValue))
-        #expect(names.contains(MCPToolName.prepareUpdateSubscription.rawValue))
-        #expect(!names.contains(MCPToolName.listPayments.rawValue))
-        #expect(!names.contains(MCPToolName.prepareDeleteSubscriptions.rawValue))
-        #expect(!names.contains(MCPToolName.searchAppleIcons.rawValue))
+        #expect(names.contains(MCPToolName.listPayments.rawValue))
+        #expect(names.contains(MCPToolName.prepareDeleteSubscriptions.rawValue))
+        #expect(names.contains(MCPToolName.searchAppleIcons.rawValue))
+        #expect(!names.contains("periodic_approve_operations"))
+        #expect(!names.contains("periodic_reject_operations"))
+        let iconSearch = try #require(
+            tools.first { $0.name == MCPToolName.searchAppleIcons.rawValue }
+        )
+        let prepare = try #require(
+            tools.first { $0.name == MCPToolName.prepareCreateSubscription.rawValue }
+        )
+        #expect(!iconSearch.idempotentHint)
+        #expect(prepare.idempotentHint)
+    }
+
+    @Test func secureAtomicWriterReplacesPermissiveFileWithOwnerOnlyFile() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appending(path: "PeriodicSecureWriterTests-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let target = root.appending(path: "credential.token")
+        try Data("old".utf8).write(to: target)
+        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: target.path)
+
+        try SecureAtomicFileWriter.write(Data("new".utf8), to: target)
+
+        try SecureAtomicFileWriter.verifyOwnerOnlyPermissions(at: target)
+        #expect(try Data(contentsOf: target) == Data("new".utf8))
+    }
+
+    @MainActor
+    @Test func failedCredentialWriteDoesNotInstallNewInMemoryCredential() async throws {
+        let suiteName = "PeriodicTests.MCPCredentialFailure.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let root = FileManager.default.temporaryDirectory
+            .appending(path: "PeriodicCredentialFailure-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        try Data("not a directory".utf8).write(to: root)
+        let store = MCPSharedCredentialStore(
+            url: root.appending(path: "credential.json")
+        )
+        let authorization = MCPAuthorizationService(
+            defaults: MCPUserDefaults(defaults),
+            credentialStore: store
+        )
+
+        await #expect(throws: (any Error).self) {
+            _ = try await authorization.issueSharedCredential()
+        }
+        #expect(try await authorization.sharedCredential() == nil)
     }
 
     @Test func cursorRejectsDatasetAndQueryChanges() throws {
@@ -111,7 +284,7 @@ struct MCPAccessPolicyTests {
         let cursor = MCPPageCursor(
             datasetID: metadata.id,
             datasetRevision: metadata.revision,
-            clientID: UUID(),
+            credentialID: UUID(),
             toolName: .searchSubscriptions,
             querySignature: "active|updatedAt",
             nextOffset: 50
@@ -121,14 +294,14 @@ struct MCPAccessPolicyTests {
 
         try decoded.validate(
             metadata: metadata,
-            clientID: cursor.clientID,
+            credentialID: cursor.credentialID,
             toolName: .searchSubscriptions,
             querySignature: "active|updatedAt"
         )
         #expect(throws: MCPBusinessError.self) {
             try decoded.validate(
                 metadata: AutomationDatasetMetadata(id: metadata.id, revision: 9),
-                clientID: cursor.clientID,
+                credentialID: cursor.credentialID,
                 toolName: .searchSubscriptions,
                 querySignature: "active|updatedAt"
             )
@@ -136,7 +309,7 @@ struct MCPAccessPolicyTests {
         #expect(throws: MCPBusinessError.self) {
             try decoded.validate(
                 metadata: metadata,
-                clientID: cursor.clientID,
+                credentialID: cursor.credentialID,
                 toolName: .searchSubscriptions,
                 querySignature: "inactive|updatedAt"
             )
@@ -201,7 +374,7 @@ struct MCPAccessPolicyTests {
     }
 
     @MainActor
-    @Test func subscriptionRelationshipIsReadableButAccessMetadataNeedsNotesPermission() async throws {
+    @Test func subscriptionRelationshipAndAccessMetadataUseFixedReadDTO() async throws {
         let services = AppServices(inMemory: true)
         let childID = UUID()
         _ = try await services.subscriptionMutations.create(
@@ -220,43 +393,13 @@ struct MCPAccessPolicyTests {
             historyPolicy: .skipInitialPeriod
         )
         let parent = try await services.automationQueries.subscription(id: parentID).subscription
-        let withoutNotes = MCPAccessPolicy(
-            globalMode: .readOnly,
-            clientMode: .readOnly,
-            permissions: [.recordsRead]
-        )
-        let withNotes = MCPAccessPolicy(
-            globalMode: .readOnly,
-            clientMode: .readOnly,
-            permissions: [.recordsRead, .notesRead]
-        )
+        let dto = MCPSubscriptionDTO(parent)
+        #expect(dto.associations?.childSubscriptionIDs == [childID])
+        #expect(dto.accountLabel == "personal@example.com")
+        #expect(dto.managementURL == "https://example.com/account")
 
-        let restricted = MCPSubscriptionDTO(parent, policy: withoutNotes)
-        #expect(restricted.associations?.childSubscriptionIDs == [childID])
-        #expect(restricted.accountLabel == nil)
-        #expect(restricted.managementURL == nil)
-
-        let permitted = MCPSubscriptionDTO(parent, policy: withNotes)
-        #expect(permitted.associations?.childSubscriptionIDs == [childID])
-        #expect(permitted.accountLabel == "personal@example.com")
-        #expect(permitted.managementURL == "https://example.com/account")
-
-        let recordsOnlyCredential = try await services.mcpAuthorization.issueCredential(
-            name: "Records only",
-            mode: .readOnly,
-            permissions: [.recordsRead]
-        )
-        let notesCredential = try await services.mcpAuthorization.issueCredential(
-            name: "Records and notes",
-            mode: .readOnly,
-            permissions: [.recordsRead, .notesRead]
-        )
-        let recordsOnlyContext = try await services.mcpAuthorization.authenticate(
-            bearerToken: recordsOnlyCredential.token
-        )
-        let notesContext = try await services.mcpAuthorization.authenticate(
-            bearerToken: notesCredential.token
-        )
+        let issued = try await services.mcpAuthorization.issueSharedCredential()
+        let context = try await services.mcpAuthorization.authenticate(bearerToken: issued.token)
         let accountSearch = MCPSearchSubscriptionsInput(
             query: "personal@example.com",
             managementStates: nil,
@@ -267,21 +410,16 @@ struct MCPAccessPolicyTests {
             pageSize: nil,
             cursor: nil
         )
-        let hiddenSearch = try await services.mcpQueries.searchSubscriptions(
+        let search = try await services.mcpQueries.searchSubscriptions(
             accountSearch,
-            context: recordsOnlyContext
+            context: context
         )
-        let permittedSearch = try await services.mcpQueries.searchSubscriptions(
-            accountSearch,
-            context: notesContext
-        )
-        #expect(hiddenSearch.items.isEmpty)
-        #expect(permittedSearch.items.map(\.id) == [parentID])
+        #expect(search.items.map(\.id) == [parentID])
 
         let details = MCPMutationCoordinator(services: services).subscriptionDetails(parent)
-        #expect(details.contains { $0.text == "账号标识：personal@example.com" && $0.requiredPermissions == [.notesRead] })
-        #expect(details.contains { $0.text == "管理网址：https://example.com/account" && $0.requiredPermissions == [.notesRead] })
-        #expect(details.contains { $0.text == "子订阅：\(childID.uuidString)" && $0.requiredPermissions.isEmpty })
+        #expect(details.contains { $0.text == "账号标识：personal@example.com" })
+        #expect(details.contains { $0.text == "管理网址：https://example.com/account" })
+        #expect(details.contains { $0.text == "子订阅：\(childID.uuidString)" })
     }
 
     private func mcpAssociationSubscriptionInput(id: UUID, name: String) -> SubscriptionCreateInput {
@@ -304,22 +442,17 @@ struct MCPAccessPolicyTests {
     }
 
     private var fullAccessPolicy: MCPAccessPolicy {
-        MCPAccessPolicy(
-            globalMode: .full,
-            clientMode: .full,
-            permissions: Set(MCPPermission.allCases)
-        )
+        MCPAccessPolicy(globalMode: .full)
     }
 }
 
 struct MCPProposalRegistryTests {
     @Test func sameIdempotencyKeyReturnsSameOperationAndRejectsDifferentPayload() async throws {
         let registry = MCPProposalRegistry()
-        let clientID = UUID()
+        let credentialID = UUID()
         let key = UUID()
         let first = try await registry.register(
-            clientID: clientID,
-            clientName: "Test",
+            credentialID: credentialID,
             tool: .prepareCreateSubscription,
             idempotencyKey: key,
             payload: Data("first".utf8),
@@ -333,8 +466,7 @@ struct MCPProposalRegistryTests {
         )
 
         let retry = try await registry.register(
-            clientID: clientID,
-            clientName: "Test",
+            credentialID: credentialID,
             tool: .prepareCreateSubscription,
             idempotencyKey: key,
             payload: Data("first".utf8),
@@ -351,8 +483,7 @@ struct MCPProposalRegistryTests {
         #expect(retry.operation.id == first.operation.id)
         await #expect(throws: MCPProposalRegistry.RegistryError.idempotencyKeyReused) {
             _ = try await registry.register(
-                clientID: clientID,
-                clientName: "Test",
+                credentialID: credentialID,
                 tool: .prepareCreateSubscription,
                 idempotencyKey: key,
                 payload: Data("second".utf8),
@@ -369,14 +500,13 @@ struct MCPProposalRegistryTests {
 
     @Test func concurrentIdempotentRegistrationsCreateOnlyOneOperation() async throws {
         let registry = MCPProposalRegistry()
-        let clientID = UUID()
+        let credentialID = UUID()
         let key = UUID()
         let operationIDs = try await withThrowingTaskGroup(of: UUID.self) { group in
             for _ in 0..<20 {
                 group.addTask {
                     try await registry.register(
-                        clientID: clientID,
-                        clientName: "Test",
+                        credentialID: credentialID,
                         tool: .prepareCreateSubscription,
                         idempotencyKey: key,
                         payload: Data("same".utf8),
@@ -403,8 +533,7 @@ struct MCPProposalRegistryTests {
     @Test func awaitingOperationExpiresWithoutExecuting() async throws {
         let registry = MCPProposalRegistry()
         let registration = try await registry.register(
-            clientID: UUID(),
-            clientName: "Test",
+            credentialID: UUID(),
             tool: .prepareDeleteSubscriptions,
             idempotencyKey: UUID(),
             payload: Data(),
@@ -428,7 +557,7 @@ struct MCPProposalRegistryTests {
 
 @MainActor
 struct MCPHTTPServerTests {
-    @Test func oauthAuthorizationConnectsUsingOnlyTheMCPAddress() async throws {
+    @Test func sharedBearerCredentialConnectsAndOAuthRoutesStayRemoved() async throws {
         let suiteName = "PeriodicTests.MCP.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suiteName))
         defer { defaults.removePersistentDomain(forName: suiteName) }
@@ -451,134 +580,117 @@ struct MCPHTTPServerTests {
             #expect(unauthorizedHTTP.statusCode == 401)
             #expect(
                 unauthorizedHTTP.value(forHTTPHeaderField: "WWW-Authenticate")
-                    == #"Bearer resource_metadata="\#(origin)/.well-known/oauth-protected-resource/mcp""#
+                    == "Bearer realm=\"Periodic\""
             )
 
-            let metadataURL = try #require(
-                URL(string: "\(origin)/.well-known/oauth-protected-resource/mcp")
-            )
-            let (metadataData, metadataResponse) = try await URLSession.shared.data(from: metadataURL)
-            #expect((metadataResponse as? HTTPURLResponse)?.statusCode == 200)
-            let metadata = try #require(
-                JSONSerialization.jsonObject(with: metadataData) as? [String: Any]
-            )
-            #expect(metadata["resource"] as? String == endpoint.absoluteString)
+            for path in [
+                "/.well-known/oauth-protected-resource/mcp",
+                "/.well-known/oauth-authorization-server",
+                "/oauth/register",
+                "/oauth/authorize",
+                "/oauth/authorize/status",
+                "/oauth/token"
+            ] {
+                let url = try #require(URL(string: "\(origin)\(path)"))
+                let (_, response) = try await URLSession.shared.data(from: url)
+                #expect((response as? HTTPURLResponse)?.statusCode == 404)
+            }
 
-            var registrationRequest = URLRequest(
-                url: try #require(URL(string: "\(origin)/oauth/register"))
+            let issued = try await services.mcpAuthorization.issueSharedCredential()
+            let initializeRequest = standardInitializeRequest(
+                url: endpoint,
+                id: 2,
+                bearerToken: issued.token
             )
-            registrationRequest.httpMethod = "POST"
-            registrationRequest.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            registrationRequest.httpBody = try JSONSerialization.data(withJSONObject: [
-                "client_name": "Periodic OAuth Tests",
-                "redirect_uris": ["http://127.0.0.1:55999/callback"],
-                "grant_types": ["authorization_code"],
-                "response_types": ["code"],
-                "token_endpoint_auth_method": "none",
-                "application_type": "native"
-            ])
-            let (registrationData, registrationResponse) = try await URLSession.shared.data(
-                for: registrationRequest
+            let (initializeData, initializeResponse) = try await URLSession.shared.data(
+                for: initializeRequest
             )
-            #expect((registrationResponse as? HTTPURLResponse)?.statusCode == 201)
-            let registration = try #require(
-                JSONSerialization.jsonObject(with: registrationData) as? [String: Any]
+            #expect((initializeResponse as? HTTPURLResponse)?.statusCode == 200)
+            let initializeObject = try #require(
+                JSONSerialization.jsonObject(with: initializeData) as? [String: Any]
             )
-            let clientID = try #require(registration["client_id"] as? String)
-
-            let verifier = String(repeating: "periodic-oauth-verifier-", count: 3)
-            let challenge = pkceChallenge(verifier)
-            let redirectURI = "http://127.0.0.1:55999/callback"
-            let defaultRequest = try await services.mcpOAuth.beginAuthorization(
-                clientID: clientID, redirectURI: redirectURI, codeChallenge: challenge,
-                codeChallengeMethod: "S256", scope: nil, state: nil,
-                resource: endpoint.absoluteString, expectedResource: endpoint.absoluteString
-            )
-            #expect(!defaultRequest.requestedPermissions.contains(.operationsApprove))
-            try await services.mcpOAuth.reject(requestID: defaultRequest.id, issuer: origin)
-            var authorizationComponents = try #require(
-                URLComponents(string: "\(origin)/oauth/authorize")
-            )
-            authorizationComponents.queryItems = [
-                URLQueryItem(name: "response_type", value: "code"),
-                URLQueryItem(name: "client_id", value: clientID),
-                URLQueryItem(name: "redirect_uri", value: redirectURI),
-                URLQueryItem(name: "code_challenge", value: challenge),
-                URLQueryItem(name: "code_challenge_method", value: "S256"),
-                URLQueryItem(name: "scope", value: "\(MCPPermission.recordsRead.rawValue) \(MCPPermission.paymentsRead.rawValue)"),
-                URLQueryItem(name: "state", value: "test-state"),
-                URLQueryItem(name: "resource", value: endpoint.absoluteString)
-            ]
-            let authorizationURL = try #require(authorizationComponents.url)
-            let plusEncodedAuthorizationURL = try #require(
-                URL(string: authorizationURL.absoluteString.replacingOccurrences(of: "%20", with: "+"))
-            )
-            let (_, authorizationResponse) = try await URLSession.shared.data(from: plusEncodedAuthorizationURL)
-            #expect((authorizationResponse as? HTTPURLResponse)?.statusCode == 200)
-
-            let pending = try #require(await services.mcpOAuth.pendingRequests().first)
-            #expect(pending.clientName == "Periodic OAuth Tests")
-            try await services.mcpOAuth.approve(requestID: pending.id, issuer: origin)
-            #expect(try await services.mcpAuthorization.clientRecords().isEmpty)
-
-            let statusURL = try #require(
-                URL(string: "\(origin)/oauth/authorize/status?id=\(pending.id.uuidString)")
-            )
-            let (statusData, statusResponse) = try await URLSession.shared.data(from: statusURL)
-            #expect((statusResponse as? HTTPURLResponse)?.statusCode == 200)
-            let status = try #require(
-                JSONSerialization.jsonObject(with: statusData) as? [String: Any]
-            )
-            let redirect = try #require(status["redirect"] as? String)
-            let redirectComponents = try #require(URLComponents(string: redirect))
-            let code = try #require(
-                redirectComponents.queryItems?.first(where: { $0.name == "code" })?.value
-            )
+            let initializeResult = try #require(initializeObject["result"] as? [String: Any])
             #expect(
-                redirectComponents.queryItems?.first(where: { $0.name == "iss" })?.value
-                    == origin
+                initializeResult["protocolVersion"] as? String
+                    == MCPProtocolRouter.legacyProtocolVersion
             )
 
-            var tokenRequest = URLRequest(
-                url: try #require(URL(string: "\(origin)/oauth/token"))
-            )
-            tokenRequest.httpMethod = "POST"
-            tokenRequest.setValue(
-                "application/x-www-form-urlencoded",
-                forHTTPHeaderField: "Content-Type"
-            )
-            var form = URLComponents()
-            form.queryItems = [
-                URLQueryItem(name: "grant_type", value: "authorization_code"),
-                URLQueryItem(name: "code", value: code),
-                URLQueryItem(name: "client_id", value: clientID),
-                URLQueryItem(name: "redirect_uri", value: redirectURI),
-                URLQueryItem(name: "code_verifier", value: verifier)
+            let invalidInitializeParams = [
+                "{\"capabilities\":{},\"clientInfo\":{\"name\":\"PeriodicTests\",\"version\":\"1\"}}",
+                "{\"protocolVersion\":1,\"capabilities\":{},\"clientInfo\":{\"name\":\"PeriodicTests\",\"version\":\"1\"}}",
+                "{\"protocolVersion\":\"\(MCPProtocolRouter.legacyProtocolVersion)\",\"clientInfo\":{\"name\":\"PeriodicTests\",\"version\":\"1\"}}",
+                "{\"protocolVersion\":\"\(MCPProtocolRouter.legacyProtocolVersion)\",\"capabilities\":[],\"clientInfo\":{\"name\":\"PeriodicTests\",\"version\":\"1\"}}",
+                "{\"protocolVersion\":\"\(MCPProtocolRouter.legacyProtocolVersion)\",\"capabilities\":{}}",
+                "{\"protocolVersion\":\"\(MCPProtocolRouter.legacyProtocolVersion)\",\"capabilities\":{},\"clientInfo\":{\"version\":\"1\"}}",
+                "{\"protocolVersion\":\"\(MCPProtocolRouter.legacyProtocolVersion)\",\"capabilities\":{},\"clientInfo\":{\"name\":\"PeriodicTests\"}}",
+                "{\"protocolVersion\":\"\(MCPProtocolRouter.legacyProtocolVersion)\",\"capabilities\":{},\"clientInfo\":{\"name\":1,\"version\":\"1\"}}"
             ]
-            tokenRequest.httpBody = Data(try #require(form.percentEncodedQuery).utf8)
-            let (tokenData, tokenResponse) = try await URLSession.shared.data(for: tokenRequest)
-            #expect((tokenResponse as? HTTPURLResponse)?.statusCode == 200)
-            let tokenObject = try #require(
-                JSONSerialization.jsonObject(with: tokenData) as? [String: Any]
+            for (offset, paramsJSON) in invalidInitializeParams.enumerated() {
+                let invalidRequest = makeInitializeRequest(
+                    url: endpoint,
+                    id: 20 + offset,
+                    bearerToken: issued.token,
+                    paramsJSON: paramsJSON
+                )
+                let (data, response) = try await URLSession.shared.data(for: invalidRequest)
+                #expect((response as? HTTPURLResponse)?.statusCode == 400)
+                let object = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+                let error = try #require(object["error"] as? [String: Any])
+                #expect(error["code"] as? Int == -32602)
+            }
+
+            let unsupportedInitialize = makeInitializeRequest(
+                url: endpoint,
+                id: 40,
+                bearerToken: issued.token,
+                paramsJSON: "{\"protocolVersion\":\"2099-01-01\",\"capabilities\":{},\"clientInfo\":{\"name\":\"PeriodicTests\",\"version\":\"1\"}}"
             )
-            let token = try #require(tokenObject["access_token"] as? String)
-            let authorizedClient = try #require(
-                try await services.mcpAuthorization.clientRecords().first
+            let (unsupportedInitializeData, unsupportedInitializeResponse) = try await URLSession.shared.data(
+                for: unsupportedInitialize
             )
-            #expect(authorizedClient.mode == .readOnly)
-            #expect(authorizedClient.permissions == [.recordsRead, .paymentsRead])
+            #expect((unsupportedInitializeResponse as? HTTPURLResponse)?.statusCode == 400)
+            let unsupportedInitializeObject = try #require(
+                JSONSerialization.jsonObject(with: unsupportedInitializeData) as? [String: Any]
+            )
+            let unsupportedInitializeError = try #require(
+                unsupportedInitializeObject["error"] as? [String: Any]
+            )
+            #expect(unsupportedInitializeError["code"] as? Int == -32022)
+
+            let standardListRequest = standardMCPRequest(
+                url: endpoint,
+                method: "tools/list",
+                id: 3,
+                bearerToken: issued.token
+            )
+            let (standardListData, standardListResponse) = try await URLSession.shared.data(
+                for: standardListRequest
+            )
+            #expect((standardListResponse as? HTTPURLResponse)?.statusCode == 200)
+            let standardListObject = try #require(
+                JSONSerialization.jsonObject(with: standardListData) as? [String: Any]
+            )
+            #expect(standardListObject["result"] != nil)
+
+            let wrongTokenRequest = modernMCPRequest(
+                url: endpoint,
+                method: "server/discover",
+                id: 4,
+                bearerToken: issued.token + "-wrong"
+            )
+            let (_, wrongTokenResponse) = try await URLSession.shared.data(for: wrongTokenRequest)
+            #expect((wrongTokenResponse as? HTTPURLResponse)?.statusCode == 401)
 
             let discoverRequest = modernMCPRequest(
                 url: endpoint,
                 method: "server/discover",
-                id: 2,
-                bearerToken: token
+                id: 5,
+                bearerToken: issued.token
             )
             let (discoverData, discoverResponse) = try await URLSession.shared.data(
                 for: discoverRequest
             )
-            let discoverHTTP = try #require(discoverResponse as? HTTPURLResponse)
-            #expect(discoverHTTP.statusCode == 200)
+            #expect((discoverResponse as? HTTPURLResponse)?.statusCode == 200)
             let discoverObject = try #require(
                 JSONSerialization.jsonObject(with: discoverData) as? [String: Any]
             )
@@ -587,12 +699,11 @@ struct MCPHTTPServerTests {
             let listRequest = modernMCPRequest(
                 url: endpoint,
                 method: "tools/list",
-                id: 3,
-                bearerToken: token
+                id: 6,
+                bearerToken: issued.token
             )
             let (listData, listResponse) = try await URLSession.shared.data(for: listRequest)
-            let listHTTP = try #require(listResponse as? HTTPURLResponse)
-            #expect(listHTTP.statusCode == 200)
+            #expect((listResponse as? HTTPURLResponse)?.statusCode == 200)
             let listObject = try #require(
                 JSONSerialization.jsonObject(with: listData) as? [String: Any]
             )
@@ -603,9 +714,31 @@ struct MCPHTTPServerTests {
                     $0["name"] as? String == MCPToolName.searchSubscriptions.rawValue
                 }
             )
+            #expect(!tools.contains { ($0["name"] as? String)?.hasPrefix("periodic_prepare_") == true })
             #expect(result["ttlMs"] as? Int == 0)
 
-            try await services.mcpAuthorization.revokeClient(id: authorizedClient.id)
+            let unsupportedRequest = standardMCPRequest(
+                url: endpoint,
+                method: "tools/list",
+                id: 7,
+                bearerToken: issued.token,
+                protocolVersion: "2099-01-01"
+            )
+            let (unsupportedData, unsupportedResponse) = try await URLSession.shared.data(
+                for: unsupportedRequest
+            )
+            #expect((unsupportedResponse as? HTTPURLResponse)?.statusCode == 400)
+            let unsupportedObject = try #require(
+                JSONSerialization.jsonObject(with: unsupportedData) as? [String: Any]
+            )
+            let unsupportedError = try #require(unsupportedObject["error"] as? [String: Any])
+            let unsupportedDetails = try #require(unsupportedError["data"] as? [String: Any])
+            #expect(
+                unsupportedDetails["supported"] as? [String]
+                    == [MCPProtocolRouter.protocolVersion, MCPProtocolRouter.legacyProtocolVersion]
+            )
+
+            try await services.mcpAuthorization.revokeSharedCredential()
             let (_, revokedResponse) = try await URLSession.shared.data(for: discoverRequest)
             #expect((revokedResponse as? HTTPURLResponse)?.statusCode == 401)
         } catch {
@@ -613,6 +746,60 @@ struct MCPHTTPServerTests {
             throw error
         }
         await server.stop()
+    }
+
+    private func standardInitializeRequest(
+        url: URL,
+        id: Int,
+        bearerToken: String
+    ) -> URLRequest {
+        makeInitializeRequest(
+            url: url,
+            id: id,
+            bearerToken: bearerToken,
+            paramsJSON: "{\"protocolVersion\":\"\(MCPProtocolRouter.legacyProtocolVersion)\",\"capabilities\":{},\"clientInfo\":{\"name\":\"PeriodicTests\",\"version\":\"1\"}}"
+        )
+    }
+
+    private func makeInitializeRequest(
+        url: URL,
+        id: Int,
+        bearerToken: String,
+        paramsJSON: String
+    ) -> URLRequest {
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue("application/json, text/event-stream", forHTTPHeaderField: "Accept")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("Bearer \(bearerToken)", forHTTPHeaderField: "Authorization")
+        request.httpBody = Data(
+            "{\"jsonrpc\":\"2.0\",\"id\":\(id),\"method\":\"initialize\",\"params\":\(paramsJSON)}".utf8
+        )
+        return request
+    }
+
+    private func standardMCPRequest(
+        url: URL,
+        method: String,
+        id: Int,
+        bearerToken: String,
+        protocolVersion: String = MCPProtocolRouter.legacyProtocolVersion
+    ) -> URLRequest {
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue("application/json, text/event-stream", forHTTPHeaderField: "Accept")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue(
+            protocolVersion,
+            forHTTPHeaderField: "MCP-Protocol-Version"
+        )
+        request.setValue("Bearer \(bearerToken)", forHTTPHeaderField: "Authorization")
+        request.httpBody = Data(
+            """
+            {"jsonrpc":"2.0","id":\(id),"method":"\(method)","params":{}}
+            """.utf8
+        )
+        return request
     }
 
     private func modernMCPRequest(
@@ -640,16 +827,7 @@ struct MCPHTTPServerTests {
         )
         return request
     }
-
-    private func pkceChallenge(_ verifier: String) -> String {
-        Data(SHA256.hash(data: Data(verifier.utf8)))
-            .base64EncodedString()
-            .replacingOccurrences(of: "+", with: "-")
-            .replacingOccurrences(of: "/", with: "_")
-            .replacingOccurrences(of: "=", with: "")
-    }
 }
-
 @MainActor
 struct MCPMutationIntegrationTests {
     @Test func createSubscriptionWritesOnlyAfterApproval() async throws {
@@ -693,7 +871,7 @@ struct MCPMutationIntegrationTests {
         async let second = try? services.mcpMutations.approve(id: operationID)
         let attempts = await [first, second]
         #expect(attempts.compactMap { $0 }.map(\.status) == [.committed])
-        let receipt = try await services.mcpMutations.operation(id: operationID, clientID: context.client.id)
+        let receipt = try await services.mcpMutations.operation(id: operationID, credentialID: context.credential.id)
         #expect(receipt.status == .committed)
         let afterApproval = try await services.automationQueries.subscriptions().subscriptions
         let created = try #require(afterApproval.first { $0.name == "MCP Created" })
@@ -762,7 +940,7 @@ struct MCPMutationIntegrationTests {
         let preparedID = try operationID(from: response)
         let prepared = try await services.mcpMutations.operation(
             id: preparedID,
-            clientID: credential.id
+            credentialID: credential.id
         )
         for details in [prepared.beforeDetails, prepared.afterDetails] {
             #expect(details.contains("账号标识：owner@example.com"))
@@ -846,7 +1024,7 @@ struct MCPMutationIntegrationTests {
         let operationID = try operationID(from: response)
         let prepared = try await services.mcpMutations.operation(
             id: operationID,
-            clientID: credential.id
+            credentialID: credential.id
         )
         #expect(!prepared.warnings.isEmpty)
         _ = try await services.mcpMutations.approve(id: operationID)
@@ -914,43 +1092,38 @@ struct MCPMutationIntegrationTests {
         #expect(payment.kind == .manual)
 
         let current = try await services.automationQueries.subscription(id: subscriptionID).subscription
-        for readPermission: Set<MCPPermission> in [[], [.paymentsRead]] {
-            let limited = try await services.mcpAuthorization.issueCredential(
-                name: "Limited", mode: .full, permissions: readPermission.union([.paymentsPropose])
-            )
-            let access = try await services.mcpAuthorization.authenticate(bearerToken: limited.token)
-            let prepared = try await toolService.call(
-                tool: .prepareUpdatePayment,
-                arguments: [
-                    "idempotencyKey": .string(UUID().uuidString),
-                    "subscriptionID": .string(subscriptionID.uuidString),
-                    "paymentID": .string(payment.id.uuidString),
-                    "expectedSubscriptionRevision": .string(String(current.revision)),
-                    "expectedPaymentRevision": .string(String(payment.revision)),
-                    "changes": .object(["amount": .string("11")])
-                ],
-                context: access, bearerToken: limited.token
-            )
-            let id = try operationID(from: prepared)
-            let receipt = try await toolService.call(
-                tool: .getOperation,
-                arguments: ["operationID": .string(id.uuidString)],
-                context: access, bearerToken: limited.token
-            )
-            for response in [prepared, receipt] {
-                let data = try pageData(from: response)
-                let encoded = String(decoding: try JSONEncoder().encode(response), as: UTF8.self)
-                #expect(!encoded.contains("Private payment note"))
-                #expect(!encoded.contains("Payment Owner"))
-                if readPermission.isEmpty {
-                    #expect(data["beforeDetails"] == .array([]))
-                } else {
-                    #expect(data["beforeDetails"] != .array([]))
-                }
-            }
-            let native = try await services.mcpMutations.operation(id: id, clientID: limited.client.id)
-            #expect(native.beforeDetails.contains { $0.contains("Private payment note") })
+        let prepared = try await toolService.call(
+            tool: .prepareUpdatePayment,
+            arguments: [
+                "idempotencyKey": .string(UUID().uuidString),
+                "subscriptionID": .string(subscriptionID.uuidString),
+                "paymentID": .string(payment.id.uuidString),
+                "expectedSubscriptionRevision": .string(String(current.revision)),
+                "expectedPaymentRevision": .string(String(payment.revision)),
+                "changes": .object(["amount": .string("11")])
+            ],
+            context: context,
+            bearerToken: token
+        )
+        let id = try operationID(from: prepared)
+        let receipt = try await toolService.call(
+            tool: .getOperation,
+            arguments: ["operationID": .string(id.uuidString)],
+            context: context,
+            bearerToken: token
+        )
+        for response in [prepared, receipt] {
+            let data = try pageData(from: response)
+            let encoded = String(decoding: try JSONEncoder().encode(response), as: UTF8.self)
+            #expect(encoded.contains("Private payment note"))
+            #expect(encoded.contains("Payment Owner"))
+            #expect(data["beforeDetails"] != .array([]))
         }
+        let native = try await services.mcpMutations.operation(
+            id: id,
+            credentialID: context.credential.id
+        )
+        #expect(native.beforeDetails.contains { $0.contains("Private payment note") })
     }
 
     @Test func accessModeDowngradeRejectsPendingProposal() async throws {
@@ -982,7 +1155,7 @@ struct MCPMutationIntegrationTests {
 
         let operation = try await services.mcpMutations.operation(
             id: operationID,
-            clientID: credential.id
+            credentialID: credential.id
         )
         #expect(operation.status == .rejected)
         #expect(operation.rejectionReason == MCPBusinessErrorCode.accessModeDowngraded.rawValue)
@@ -993,61 +1166,6 @@ struct MCPMutationIntegrationTests {
         #expect(!subscriptions.contains { $0.name == "Rejected After Downgrade" })
     }
 
-    @Test func agentConfirmedBatchApprovesOnlyOwnedOperationsAndRecordsDigest() async throws {
-        let suiteName = "PeriodicTests.MCPBatchApproval.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suiteName))
-        defer { defaults.removePersistentDomain(forName: suiteName) }
-        let services = AppServices(inMemory: true, defaults: defaults)
-        await services.mcpAuthorization.setGlobalMode(.full)
-        let (credential, token) = try await issueFullMCPTestCredential(
-            services.mcpAuthorization
-        )
-        let context = try await services.mcpAuthorization.authenticate(bearerToken: token)
-        let toolService = MCPToolCallService(services: services)
-        var operationIDs: [UUID] = []
-        for name in ["Batch A", "Batch B"] {
-            let response = try await toolService.call(
-                tool: .prepareCreateTemplateCategory,
-                arguments: [
-                    "idempotencyKey": .string(UUID().uuidString),
-                    "name": .string(name)
-                ],
-                context: context,
-                bearerToken: token
-            )
-            operationIDs.append(try operationID(from: response))
-        }
-
-        await #expect(throws: MCPBusinessError.self) {
-            _ = try await services.mcpMutations.approveBatch(
-                ids: operationIDs,
-                clientID: credential.id,
-                confirmation: " "
-            )
-        }
-        let other = try await issueFullMCPTestCredential(services.mcpAuthorization).credential
-        await #expect(throws: MCPBusinessError.self) {
-            _ = try await services.mcpMutations.approveBatch(
-                ids: operationIDs,
-                clientID: other.id,
-                confirmation: "批准这两个分类"
-            )
-        }
-
-        let results = try await services.mcpMutations.approveBatch(
-            ids: operationIDs,
-            clientID: credential.id,
-            confirmation: "批准这两个分类"
-        )
-        #expect(results.map(\.status) == [.committed, .committed])
-        for id in operationIDs {
-            let operation = try await services.mcpMutations.operation(id: id, clientID: credential.id)
-            #expect(operation.decisionSource == .agentConfirmed)
-            #expect(operation.confirmationDigest?.count == 64)
-        }
-        let categories = try await services.automationQueries.categories()
-        #expect(Set(categories.map(\.name)).isSuperset(of: ["Batch A", "Batch B"]))
-    }
 
     @Test func nativeBatchDecisionUsesOnlyCapturedOperationIDs() async throws {
         let suiteName = "PeriodicTests.MCPNativeBatch.\(UUID().uuidString)"
@@ -1086,19 +1204,18 @@ struct MCPMutationIntegrationTests {
         #expect(results.map(\.status) == [.rejected])
         #expect(try await services.mcpMutations.operation(
             id: captured,
-            clientID: context.client.id
+            credentialID: context.credential.id
         ).status == .rejected)
         #expect(try await services.mcpMutations.operation(
             id: arrivedLater,
-            clientID: context.client.id
+            credentialID: context.credential.id
         ).status == .awaitingUserConfirmation)
     }
 
     @Test func executingRevisionConflictIsReportedAsConflicted() async throws {
         let registry = MCPProposalRegistry()
         let operation = try await registry.register(
-            clientID: UUID(),
-            clientName: "Conflict Test",
+            credentialID: UUID(),
             tool: .prepareUpdateTemplateCategory,
             idempotencyKey: UUID(),
             payload: Data(),
@@ -1158,7 +1275,7 @@ struct MCPMutationIntegrationTests {
         defer { defaults.removePersistentDomain(forName: suiteName) }
         let services = AppServices(inMemory: true, defaults: defaults)
         await services.mcpAuthorization.setGlobalMode(.full)
-        let (client, token) = try await issueFullMCPTestCredential(services.mcpAuthorization)
+        let (credential, token) = try await issueFullMCPTestCredential(services.mcpAuthorization)
         let context = try await services.mcpAuthorization.authenticate(bearerToken: token)
         let categoryID = UUID()
         try await services.templateMutations.saveCategory(.init(id: categoryID, expectedRevision: nil, name: "Category"))
@@ -1186,8 +1303,7 @@ struct MCPMutationIntegrationTests {
         let second = try await addTemplate(name: "New reference")
 
         await #expect(throws: MCPBusinessError.self) { _ = try await services.mcpMutations.approve(id: id) }
-        let receipt = try await services.mcpMutations.operation(id: id, clientID: client.id)
-        #expect(receipt.status == .conflicted)
+        let receipt = try await services.mcpMutations.operation(id: id, credentialID: credential.id)
         #expect(receipt.errorCode == .revisionConflict)
         #expect(try await services.automationQueries.categories().map(\.id) == [categoryID])
         let templates = try await services.automationQueries.templates().templates
@@ -1199,9 +1315,7 @@ struct MCPMutationIntegrationTests {
             context: context, bearerToken: token
         )
         let pendingID = try operationID(from: pending)
-        let mixed = try await services.mcpMutations.rejectBatch(
-            ids: [id, pendingID], clientID: client.id, confirmation: "拒绝这两项", reason: nil
-        )
+        let mixed = await services.mcpServer.rejectPending(operationIDs: [id, pendingID])
         #expect(mixed.map(\.operationID) == [id, pendingID])
         #expect(mixed.map(\.status) == [.conflicted, .rejected])
         #expect(mixed.first?.error?.code == .operationRejected)
@@ -1271,9 +1385,7 @@ struct MCPMutationIntegrationTests {
         let defaults = try #require(UserDefaults(suiteName: suiteName))
         defer { defaults.removePersistentDomain(forName: suiteName) }
         let services = AppServices(inMemory: true, defaults: defaults)
-        let credential = try await services.mcpAuthorization.issueCredential(
-            name: "Validation test", mode: .readOnly, permissions: [.recordsRead]
-        )
+        let credential = try await services.mcpAuthorization.issueSharedCredential()
         let context = try await services.mcpAuthorization.authenticate(bearerToken: credential.token)
         do {
             _ = try await MCPToolCallService(services: services).call(

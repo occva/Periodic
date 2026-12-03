@@ -5,10 +5,6 @@ enum MCPAccessMode: String, Codable, CaseIterable, Identifiable, Sendable {
     case full
 
     var id: Self { self }
-
-    func limited(by globalMode: MCPAccessMode) -> MCPAccessMode {
-        globalMode == .readOnly ? .readOnly : self
-    }
 }
 
 enum MCPPermission: String, Codable, CaseIterable, Hashable, Sendable {
@@ -21,32 +17,25 @@ enum MCPPermission: String, Codable, CaseIterable, Hashable, Sendable {
     case recordsPropose = "records.propose"
     case paymentsPropose = "payments.propose"
     case destructivePropose = "destructive.propose"
-    case operationsApprove = "operations.approve"
 
     var requiresFullMode: Bool {
         switch self {
         case .recordsRead, .paymentsRead, .notesRead, .assetsMetadataRead:
             false
         case .appleIconsSearch, .exchangeRatesRefresh, .recordsPropose,
-             .paymentsPropose, .destructivePropose, .operationsApprove:
+             .paymentsPropose, .destructivePropose:
             true
         }
     }
 }
 
-enum MCPClientAuthorizationKind: String, Codable, Hashable, Sendable {
-    case oauth
-}
-
 struct MCPAccessPolicy: Hashable, Sendable {
     let globalMode: MCPAccessMode
-    let clientMode: MCPAccessMode
-    let permissions: Set<MCPPermission>
 
-    var effectiveMode: MCPAccessMode { clientMode.limited(by: globalMode) }
+    var effectiveMode: MCPAccessMode { globalMode }
 
     var effectivePermissions: Set<MCPPermission> {
-        permissions.filter { effectiveMode == .full || !$0.requiresFullMode }
+        Set(MCPPermission.allCases.filter { globalMode == .full || !$0.requiresFullMode })
     }
 
     func allows(_ permission: MCPPermission) -> Bool {
@@ -54,44 +43,25 @@ struct MCPAccessPolicy: Hashable, Sendable {
     }
 }
 
-struct MCPClientRecord: Codable, Identifiable, Hashable, Sendable {
+struct MCPSharedCredential: Codable, Identifiable, Hashable, Sendable {
     let id: UUID
-    var name: String
-    var mode: MCPAccessMode
-    var permissions: Set<MCPPermission>
-    var isEnabled: Bool
-    var authorizationKind: MCPClientAuthorizationKind?
-    let tokenDigest: Data?
+    let tokenDigest: Data
     let createdAt: Date
     var lastAccessedAt: Date?
+    var expiresAt: Date
+    var expiredAt: Date?
 
-    static func make(
-        name: String,
-        mode: MCPAccessMode,
-        permissions: Set<MCPPermission>,
-        authorizationKind: MCPClientAuthorizationKind,
-        tokenDigest: Data
-    ) -> MCPClientRecord {
-        MCPClientRecord(
-            id: UUID(),
-            name: name.trimmingCharacters(in: .whitespacesAndNewlines),
-            mode: mode,
-            permissions: permissions,
-            isEnabled: true,
-            authorizationKind: authorizationKind,
-            tokenDigest: tokenDigest,
-            createdAt: .now,
-            lastAccessedAt: nil
-        )
+    func isExpired(at date: Date) -> Bool {
+        expiredAt != nil || expiresAt <= date
     }
 }
 
-struct MCPClientCredential: Sendable {
-    let client: MCPClientRecord
+struct MCPSharedCredentialIssue: Sendable {
+    let credential: MCPSharedCredential
     let token: String
 }
 
-struct MCPClientAccessContext: Sendable {
-    let client: MCPClientRecord
+struct MCPAccessContext: Sendable {
+    let credential: MCPSharedCredential
     let policy: MCPAccessPolicy
 }

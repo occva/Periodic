@@ -10,7 +10,7 @@ extension MCPMutationCoordinator {
     func execute(
         tool: MCPToolName,
         payload: MCPStoredMutationPayload,
-        clientID: UUID
+        credentialID: UUID
     ) async throws -> Data {
         let arguments = payload.arguments
         var entityID: UUID?
@@ -19,7 +19,7 @@ extension MCPMutationCoordinator {
         switch tool {
         case .prepareCreateSubscription:
             let id = try generatedID(payload)
-            let icon = try await prepareIcon(arguments.appleIconSelectionToken, clientID: clientID)
+            let icon = try await prepareIcon(arguments.appleIconSelectionToken, credentialID: credentialID)
             do {
                 let input = try makeSubscriptionInput(arguments, id: id, iconURLString: icon?.reference)
                 let payment = try linkedPayment(initialPaymentArguments(arguments))
@@ -39,7 +39,7 @@ extension MCPMutationCoordinator {
             guard template.revision == payload.sourceRevision else {
                 throw MCPBusinessError(.revisionConflict, message: "来源模板已变化。")
             }
-            let icon = try await prepareIcon(arguments.appleIconSelectionToken, clientID: clientID)
+            let icon = try await prepareIcon(arguments.appleIconSelectionToken, credentialID: credentialID)
             do {
                 let input = try subscriptionInput(
                     from: template,
@@ -60,7 +60,7 @@ extension MCPMutationCoordinator {
             let id = try arguments.require(arguments.subscriptionID, field: "subscriptionID")
             let expected = try arguments.require(arguments.expectedRevision, field: "expectedRevision")
             let current = try await services.automationQueries.subscription(id: id).subscription
-            let icon = try await prepareIcon(arguments.appleIconSelectionToken, clientID: clientID)
+            let icon = try await prepareIcon(arguments.appleIconSelectionToken, credentialID: credentialID)
             do {
                 let retainedIcon = arguments.removeIcon == true ? nil : icon?.reference ?? (
                     arguments.iconResourceName == nil ? current.iconURLString : nil
@@ -236,7 +236,7 @@ extension MCPMutationCoordinator {
             let expected = isCreate ? nil : try arguments.require(arguments.expectedRevision, field: "expectedRevision")
             let current = isCreate ? nil : try await services.automationQueries.templates().templates
                 .first(where: { $0.source == .user && $0.key.stableID == "user.\(id.uuidString)" })
-            let icon = try await prepareIcon(arguments.appleIconSelectionToken, clientID: clientID)
+            let icon = try await prepareIcon(arguments.appleIconSelectionToken, credentialID: credentialID)
             do {
                 let retainedIcon = arguments.removeIcon == true ? nil : icon?.reference ?? (
                     arguments.iconResourceName == nil ? current?.iconURLString : nil
@@ -327,10 +327,10 @@ extension MCPMutationCoordinator {
 
     private func prepareIcon(
         _ token: String?,
-        clientID: UUID
+        credentialID: UUID
     ) async throws -> AppleIconCache.ImportedImageWrite? {
         guard let token else { return nil }
-        let url = try await services.mcpQueries.consumeAppleIconToken(token, clientID: clientID)
+        let url = try await services.mcpQueries.consumeAppleIconToken(token, credentialID: credentialID)
         return try await services.appleIconCache.persistDraftImage(from: url)
     }
 

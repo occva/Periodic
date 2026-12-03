@@ -112,17 +112,12 @@ struct MCPPeriodRenewalIntegrityTests {
             #expect(operation.afterDetails.contains("实付金额：\(expectedMoney.displayText)"))
             #expect(operation.afterDetails.contains("付款日：\(expectedDate.iso8601Text)"))
             #expect(operation.afterDetails.contains("付款备注：\(expectedNote.isEmpty ? "无" : expectedNote)"))
-            let permissionSets: [Set<MCPPermission>] = [
-                [.recordsRead], [.recordsRead, .notesRead], [.recordsRead, .paymentsRead]
-            ]
-            for permissions in permissionSets {
-                let receipt = services.mcpMutations.receipt(operation, policy: .init(
-                    globalMode: .full, clientMode: .full, permissions: permissions
-                ))
-                #expect(receipt.afterDetails.contains("实付金额：\(expectedMoney.displayText)")
-                    == permissions.contains(.paymentsRead))
-                #expect(!receipt.afterDetails.contains { $0.hasPrefix("付款备注：") })
-            }
+            let receipt = services.mcpMutations.receipt(
+                operation,
+                policy: MCPAccessPolicy(globalMode: .full)
+            )
+            #expect(receipt.afterDetails.contains("实付金额：\(expectedMoney.displayText)"))
+            #expect(receipt.afterDetails.contains("付款备注：\(expectedNote.isEmpty ? "无" : expectedNote)"))
             let approved = try await services.mcpMutations.approve(id: operation.id)
             #expect(approved.status == .committed)
             let detail = try await services.automationQueries.subscription(id: subscription.id)
@@ -332,28 +327,6 @@ struct MCPPeriodRenewalIntegrityTests {
         }
     }
 
-    @Test func compoundCreateAlsoRequiresPaymentProposalPermission() async throws {
-        try await withFixture { services, _, _ in
-            let credential = try await services.mcpAuthorization.issueCredential(
-                name: "Records only", mode: .full, permissions: [.recordsPropose]
-            )
-            let context = try await services.mcpAuthorization.authenticate(bearerToken: credential.token)
-            do {
-                _ = try await prepare(
-                    .prepareCreateSubscription,
-                    arguments: [
-                        "name": "Not authorized", "billingKind": "lifetime", "amount": "10.00", "currency": "CNY",
-                        "initialPayment": .object(["paymentDate": .string(LocalDate.today.iso8601Text),
-                                                   "amount": "8.50", "currency": "CNY"])
-                    ], services: services, context: context, token: credential.token
-                )
-                Issue.record("复合写入必须同时具有付款提案权限")
-            } catch let error as MCPBusinessError {
-                #expect(error.code == .sensitiveScopeDenied)
-            }
-            #expect(await services.mcpProposals.pendingOperations().isEmpty)
-        }
-    }
 
     private func mutationArguments(_ values: [String: MCPJSONValue]) throws -> MCPMutationArguments {
         try JSONDecoder().decode(MCPMutationArguments.self, from: JSONEncoder().encode(MCPJSONValue.object(values)))
@@ -385,7 +358,7 @@ struct MCPPeriodRenewalIntegrityTests {
         _ tool: MCPToolName,
         arguments: [String: MCPJSONValue],
         services: AppServices,
-        context: MCPClientAccessContext,
+        context: MCPAccessContext,
         token: String
     ) async throws -> MCPMutationOperation {
         var arguments = arguments
@@ -399,11 +372,11 @@ struct MCPPeriodRenewalIntegrityTests {
               let id = UUID(uuidString: rawID) else {
             throw MCPBusinessError(.internalError, message: "Expected prepared operation")
         }
-        return try await services.mcpMutations.operation(id: id, clientID: context.client.id)
+        return try await services.mcpMutations.operation(id: id, credentialID: context.credential.id)
     }
 
     private func withFixture(
-        _ body: @MainActor (AppServices, MCPClientAccessContext, String) async throws -> Void
+        _ body: @MainActor (AppServices, MCPAccessContext, String) async throws -> Void
     ) async throws {
         let suiteName = "PeriodicTests.MCPPeriodRenewalIntegrity.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suiteName))
@@ -411,9 +384,7 @@ struct MCPPeriodRenewalIntegrityTests {
         let services = AppServices(inMemory: true, defaults: defaults)
         #expect(services.initializationError == nil)
         await services.mcpAuthorization.setGlobalMode(.full)
-        let credential = try await services.mcpAuthorization.issueCredential(
-            name: "Period integrity tests", mode: .full, permissions: Set(MCPPermission.allCases)
-        )
+        let credential = try await services.mcpAuthorization.issueSharedCredential()
         let context = try await services.mcpAuthorization.authenticate(bearerToken: credential.token)
         try await body(services, context, credential.token)
     }

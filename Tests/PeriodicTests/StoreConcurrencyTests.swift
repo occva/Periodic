@@ -13,7 +13,7 @@ struct StoreConcurrencyTests {
         let container = try PersistenceController(
             storeURL: directory.appending(path: "race.sqlite")
         ).makeContainer(
-            schema: Schema(versionedSchema: AppSchemaV8.self),
+            schema: Schema(versionedSchema: AppSchemaV9.self),
             migrationPlan: AppSchemaMigrationPlan.self,
             inMemory: !persistent
         )

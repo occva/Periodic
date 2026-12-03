@@ -27,7 +27,6 @@ actor MCPHTTPServer {
     private static let ioTimeout: Duration = .seconds(15)
 
     private let router: MCPProtocolRouter
-    private let oauthHandler: MCPOAuthHTTPHandler
     private let networkQueue = DispatchQueue(label: "Periodic.MCP.HTTP")
     private var listener: NWListener?
     private var listenerID: UUID?
@@ -40,7 +39,6 @@ actor MCPHTTPServer {
     @MainActor
     init(services: AppServices) {
         router = MCPProtocolRouter(services: services)
-        oauthHandler = MCPOAuthHTTPHandler(service: services.mcpOAuth)
     }
 
     func start(port: Int) async throws {
@@ -270,19 +268,6 @@ actor MCPHTTPServer {
               host == "127.0.0.1:\(port)" || host == "localhost:\(port)" else {
             return MCPProtocolResponse(status: 403)
         }
-        let origin = "http://127.0.0.1:\(port)"
-        if oauthHandler.handles(path: http.path) {
-            guard isAllowedOAuthOrigin(http.headers["origin"], port: port) else {
-                return MCPProtocolResponse(status: 403)
-            }
-            return await oauthHandler.response(
-                method: http.method,
-                path: http.path,
-                headers: http.headers,
-                body: http.body,
-                origin: origin
-            )
-        }
         guard http.path == "/mcp" else {
             return MCPProtocolResponse(status: 404)
         }
@@ -293,7 +278,7 @@ actor MCPHTTPServer {
             return MCPProtocolResponse(status: 403)
         }
         guard let bearerToken = bearerToken(from: http.headers["authorization"]) else {
-            return unauthorizedResponse(origin: origin)
+            return unauthorizedResponse()
         }
         guard http.headers["content-type"]?.lowercased().hasPrefix("application/json") == true else {
             return MCPProtocolResponse(status: 415)
@@ -314,39 +299,33 @@ actor MCPHTTPServer {
                 message: "Parse error"
             )
         }
-        guard let headerVersion = http.headers["mcp-protocol-version"],
-              let bodyVersion = request.protocolVersion,
-              headerVersion == bodyVersion else {
-            return await router.headerMismatchResponse(
-                id: request.id,
-                message: "MCP-Protocol-Version header is missing or does not match request metadata"
-            )
-        }
-        guard bodyVersion == MCPProtocolRouter.protocolVersion else {
-            return await router.unsupportedVersionResponse(id: request.id, requested: bodyVersion)
-        }
-        guard http.headers["mcp-method"] == request.method else {
-            return await router.headerMismatchResponse(
-                id: request.id,
-                message: "Mcp-Method header is missing or does not match the request method"
-            )
-        }
-        guard requestHasClientCapabilities(request) else {
-            return await router.protocolErrorResponse(
-                id: request.id,
-                status: 400,
-                code: -32602,
-                message: "Request metadata must include client capabilities"
-            )
-        }
-        if request.method == "tools/call" {
-            guard let bodyName = request.toolName,
-                  let headerName = decodeHeaderValue(http.headers["mcp-name"]),
-                  headerName == bodyName else {
+        let bodyVersion: String?
+        if request.method == "initialize" {
+            guard let initializeParams = request.initializeParams else {
+                return await router.protocolErrorResponse(
+                    id: request.id,
+                    status: 400,
+                    code: -32602,
+                    message: "Initialize request has invalid parameters"
+                )
+            }
+            bodyVersion = initializeParams.protocolVersion
+            guard MCPProtocolRouter.supportsProtocolVersion(bodyVersion) else {
+                return await router.unsupportedVersionResponse(id: request.id, requested: bodyVersion)
+            }
+        } else {
+            bodyVersion = request.protocolVersion
+            if let headerVersion = http.headers["mcp-protocol-version"],
+               let bodyVersion,
+               headerVersion != bodyVersion {
                 return await router.headerMismatchResponse(
                     id: request.id,
-                    message: "Mcp-Name header is missing or does not match the tool name"
+                    message: "MCP-Protocol-Version header does not match request metadata"
                 )
+            }
+            guard MCPProtocolRouter.supportsProtocolVersion(bodyVersion)
+                    || MCPProtocolRouter.supportsProtocolVersion(http.headers["mcp-protocol-version"]) else {
+                return await router.unsupportedVersionResponse(id: request.id, requested: bodyVersion)
             }
         }
         let response = await router.route(
@@ -355,15 +334,10 @@ actor MCPHTTPServer {
         )
         guard response.status == 401 else { return response }
         var headers = response.headers
-        headers["WWW-Authenticate"] = bearerChallenge(origin: origin)
+        headers["WWW-Authenticate"] = bearerChallenge()
         return MCPProtocolResponse(status: response.status, body: response.body, headers: headers)
     }
 
-    private func isAllowedOAuthOrigin(_ value: String?, port: Int) -> Bool {
-        guard let value else { return true }
-        return value == "http://127.0.0.1:\(port)"
-            || value == "http://localhost:\(port)"
-    }
 
     private func bearerToken(from authorization: String?) -> String? {
         guard let authorization else { return nil }
@@ -376,34 +350,17 @@ actor MCPHTTPServer {
         return String(parts[1])
     }
 
-    private func unauthorizedResponse(origin: String) -> MCPProtocolResponse {
+    private func unauthorizedResponse() -> MCPProtocolResponse {
         MCPProtocolResponse(
             status: 401,
-            headers: ["WWW-Authenticate": bearerChallenge(origin: origin)]
+            headers: ["WWW-Authenticate": bearerChallenge()]
         )
     }
 
-    private func bearerChallenge(origin: String) -> String {
-        #"Bearer resource_metadata="\#(origin)/.well-known/oauth-protected-resource/mcp""#
+    private func bearerChallenge() -> String {
+        "Bearer realm=\"Periodic\""
     }
 
-    private func requestHasClientCapabilities(_ request: MCPProtocolRequest) -> Bool {
-        guard case .object(let metadata)? = request.params?["_meta"],
-              case .object? = metadata["io.modelcontextprotocol/clientCapabilities"] else {
-            return false
-        }
-        return true
-    }
-
-    private func decodeHeaderValue(_ value: String?) -> String? {
-        guard let value else { return nil }
-        let prefix = "=?base64?"
-        let suffix = "?="
-        guard value.hasPrefix(prefix), value.hasSuffix(suffix) else { return value }
-        let encoded = value.dropFirst(prefix.count).dropLast(suffix.count)
-        guard let data = Data(base64Encoded: String(encoded)) else { return nil }
-        return String(data: data, encoding: .utf8)
-    }
 
     private func readErrorResponse(_ error: HTTPReadError) async -> MCPProtocolResponse {
         switch error {

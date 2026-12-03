@@ -67,8 +67,7 @@ struct MCPApprovalLifecycleTests {
 
     private func register(in registry: MCPProposalRegistry) async throws -> MCPMutationOperation {
         try await registry.register(
-            clientID: UUID(),
-            clientName: "Approval Lifecycle Tests",
+            credentialID: UUID(),
             tool: .prepareCreateTemplateCategory,
             idempotencyKey: UUID(),
             payload: Data(),

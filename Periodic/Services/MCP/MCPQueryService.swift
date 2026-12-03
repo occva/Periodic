@@ -77,7 +77,7 @@ final class MCPQueryService {
         self.services = services
     }
 
-    func capabilities(context: MCPClientAccessContext) async throws -> MCPCapabilitiesDTO {
+    func capabilities(context: MCPAccessContext) async throws -> MCPCapabilitiesDTO {
         let metadata = try await services.automationQueries.datasetMetadata()
         let tools = MCPToolContracts.all
             .filter { $0.isAvailable(under: context.policy) }
@@ -85,9 +85,8 @@ final class MCPQueryService {
         return MCPCapabilitiesDTO(
             serverVersion: AppReleaseInfo.current.version,
             protocolVersion: MCPProtocolRouter.protocolVersion,
-            dtoVersion: 1,
+            dtoVersion: 2,
             globalMode: context.policy.globalMode,
-            clientMode: context.policy.clientMode,
             effectiveMode: context.policy.effectiveMode,
             permissions: context.policy.effectivePermissions.sorted { $0.rawValue < $1.rawValue },
             datasetID: metadata.id,
@@ -98,7 +97,7 @@ final class MCPQueryService {
 
     func searchSubscriptions(
         _ input: MCPSearchSubscriptionsInput,
-        context: MCPClientAccessContext
+        context: MCPAccessContext
     ) async throws -> MCPPage<MCPSubscriptionDTO> {
         let result = try await services.automationQueries.subscriptions()
         let metadata = try await services.automationQueries.datasetMetadata()
@@ -108,7 +107,7 @@ final class MCPQueryService {
             let cursor = try MCPPageCursor.decode(value)
             try cursor.validate(
                 metadata: metadata,
-                clientID: context.client.id,
+                credentialID: context.credential.id,
                 toolName: .searchSubscriptions,
                 querySignature: signature
             )
@@ -125,7 +124,7 @@ final class MCPQueryService {
             if let query, !query.isEmpty {
                 let matches = value.name.localizedCaseInsensitiveContains(query)
                     || value.category.rawValue.localizedCaseInsensitiveContains(query)
-                    || (context.policy.allows(.notesRead) && value.accountLabel?.localizedCaseInsensitiveContains(query) == true)
+                    || value.accountLabel?.localizedCaseInsensitiveContains(query) == true
                 if !matches { return false }
             }
             if !states.isEmpty, !states.contains(value.managementState.rawValue) { return false }
@@ -153,7 +152,7 @@ final class MCPQueryService {
             input.sort == "expiry" ? less($0, $1) : (ascending ? less($0, $1) : less($1, $0))
         }
         return try makePage(
-            items: values.map { MCPSubscriptionDTO($0, policy: context.policy) },
+            items: values.map(MCPSubscriptionDTO.init),
             pageSize: input.pageSize,
             offset: offset,
             metadata: metadata,
@@ -167,11 +166,11 @@ final class MCPQueryService {
 
     func subscription(
         id: UUID,
-        context: MCPClientAccessContext
+        context: MCPAccessContext
     ) async throws -> MCPSubscriptionDTO {
         do {
             let value = try await services.automationQueries.subscription(id: id)
-            return MCPSubscriptionDTO(value.subscription, policy: context.policy)
+            return MCPSubscriptionDTO(value.subscription)
         } catch SubscriptionStore.StoreError.notFound {
             throw MCPBusinessError(.entityNotFound, message: "订阅不存在。")
         }
@@ -179,7 +178,7 @@ final class MCPQueryService {
 
     func upcoming(
         _ input: MCPUpcomingInput,
-        context: MCPClientAccessContext
+        context: MCPAccessContext
     ) async throws -> MCPPage<MCPSubscriptionDTO> {
         let days = input.days ?? 30
         guard [7, 15, 30].contains(days) else {
@@ -200,7 +199,7 @@ final class MCPQueryService {
             referenceDate: referenceDate
         )
         return try makePage(
-            items: result.subscriptions.map { MCPSubscriptionDTO($0, policy: context.policy) },
+            items: result.subscriptions.map(MCPSubscriptionDTO.init),
             pageSize: input.pageSize,
             offset: offset,
             metadata: metadata,
@@ -212,7 +211,7 @@ final class MCPQueryService {
         )
     }
 
-    func overview(_ input: MCPOverviewInput, context: MCPClientAccessContext) async throws -> MCPOverviewDTO {
+    func overview(_ input: MCPOverviewInput, context: MCPAccessContext) async throws -> MCPOverviewDTO {
         let referenceDate = input.referenceDate ?? .today
         let snapshot = try await services.automationQueries.overview(referenceDate: referenceDate)
         let baseCurrency: CurrencyCode
@@ -244,7 +243,7 @@ final class MCPQueryService {
             catalog = await services.exchangeRates.cachedCatalog(baseCurrency: baseCurrency)
         case "refreshIfNeeded":
             guard context.policy.allows(.exchangeRatesRefresh) else {
-                throw MCPBusinessError(.sensitiveScopeDenied, message: "客户端没有刷新参考汇率的权限。")
+                throw MCPBusinessError(.sensitiveScopeDenied, message: "当前全局模式不允许刷新参考汇率。")
             }
             catalog = try await services.exchangeRates.latestCatalog(baseCurrency: baseCurrency)
         default:
@@ -280,7 +279,7 @@ final class MCPQueryService {
 
     func periods(
         _ input: MCPSubscriptionListInput,
-        context: MCPClientAccessContext
+        context: MCPAccessContext
     ) async throws -> MCPPage<MCPPeriodDTO> {
         let metadata = try await services.automationQueries.datasetMetadata()
         let signature = "subscription=\(input.subscriptionID.uuidString)|pageSize=\(normalizedPageSize(input.pageSize))"
@@ -298,7 +297,7 @@ final class MCPQueryService {
             $0.createdAt == $1.createdAt
                 ? $0.id.uuidString < $1.id.uuidString
                 : $0.createdAt < $1.createdAt
-        }.map { MCPPeriodDTO($0, policy: context.policy) }
+        }.map(MCPPeriodDTO.init)
         return try makePage(
             items: values,
             pageSize: input.pageSize,
@@ -315,7 +314,7 @@ final class MCPQueryService {
     func period(
         subscriptionID: UUID,
         id: UUID,
-        context: MCPClientAccessContext
+        context: MCPAccessContext
     ) async throws -> MCPPeriodDTO {
         let result = try await services.automationQueries.loadPeriods(subscriptionID: subscriptionID)
         guard let value = result.items.first(where: { $0.id == id }) else {
@@ -324,12 +323,12 @@ final class MCPQueryService {
             }
             throw MCPBusinessError(.entityNotFound, message: "周期记录不存在。")
         }
-        return MCPPeriodDTO(value, policy: context.policy)
+        return MCPPeriodDTO(value)
     }
 
     func payments(
         _ input: MCPSubscriptionListInput,
-        context: MCPClientAccessContext
+        context: MCPAccessContext
     ) async throws -> MCPPage<MCPPaymentDTO> {
         let metadata = try await services.automationQueries.datasetMetadata()
         let signature = "subscription=\(input.subscriptionID.uuidString)|pageSize=\(normalizedPageSize(input.pageSize))"
@@ -347,7 +346,7 @@ final class MCPQueryService {
             $0.createdAt == $1.createdAt
                 ? $0.id.uuidString < $1.id.uuidString
                 : $0.createdAt < $1.createdAt
-        }.map { MCPPaymentDTO($0, policy: context.policy) }
+        }.map(MCPPaymentDTO.init)
         return try makePage(
             items: values,
             pageSize: input.pageSize,
@@ -364,7 +363,7 @@ final class MCPQueryService {
     func payment(
         subscriptionID: UUID,
         id: UUID,
-        context: MCPClientAccessContext
+        context: MCPAccessContext
     ) async throws -> MCPPaymentDTO {
         let result = try await services.automationQueries.loadPayments(subscriptionID: subscriptionID)
         guard let value = result.items.first(where: { $0.id == id }) else {
@@ -373,12 +372,12 @@ final class MCPQueryService {
             }
             throw MCPBusinessError(.entityNotFound, message: "付款记录不存在。")
         }
-        return MCPPaymentDTO(value, policy: context.policy)
+        return MCPPaymentDTO(value)
     }
 
     func templates(
         _ input: MCPTemplateListInput,
-        context: MCPClientAccessContext
+        context: MCPAccessContext
     ) async throws -> MCPPage<MCPTemplateDTO> {
         let source: TemplateSource
         if let rawSource = input.source {
@@ -434,7 +433,7 @@ final class MCPQueryService {
 
     func categories(
         _ input: MCPPageInput,
-        context: MCPClientAccessContext
+        context: MCPAccessContext
     ) async throws -> MCPPage<MCPCategoryDTO> {
         let metadata = try await services.automationQueries.datasetMetadata()
         let signature = "categories|pageSize=\(normalizedPageSize(input.pageSize))"
@@ -466,7 +465,7 @@ final class MCPQueryService {
 
     func assignments(
         _ input: MCPPageInput,
-        context: MCPClientAccessContext
+        context: MCPAccessContext
     ) async throws -> MCPPage<MCPBuiltinAssignmentDTO> {
         let metadata = try await services.automationQueries.datasetMetadata()
         let signature = "builtin-assignments|pageSize=\(normalizedPageSize(input.pageSize))"
@@ -493,7 +492,7 @@ final class MCPQueryService {
 
     func searchAppleIcons(
         _ input: MCPAppleIconSearchInput,
-        clientID: UUID
+        credentialID: UUID
     ) async throws -> [MCPAppleIconCandidateDTO] {
         let limit = min(max(input.limit ?? 12, 1), 30)
         let results = try await services.appleIconSearch.search(
@@ -501,15 +500,15 @@ final class MCPQueryService {
             country: input.country ?? "cn",
             limit: limit
         )
-        return await iconTokens.issue(results: results, clientID: clientID)
+        return await iconTokens.issue(results: results, credentialID: credentialID)
     }
 
-    func consumeAppleIconToken(_ token: String, clientID: UUID) async throws -> URL {
-        try await iconTokens.consume(token, clientID: clientID)
+    func consumeAppleIconToken(_ token: String, credentialID: UUID) async throws -> URL {
+        try await iconTokens.consume(token, credentialID: credentialID)
     }
 
-    func validateAppleIconToken(_ token: String, clientID: UUID) async throws {
-        _ = try await iconTokens.resolve(token, clientID: clientID, consume: false)
+    func validateAppleIconToken(_ token: String, credentialID: UUID) async throws {
+        _ = try await iconTokens.resolve(token, credentialID: credentialID, consume: false)
     }
 
     private func searchSignature(_ input: MCPSearchSubscriptionsInput) -> String {
@@ -544,7 +543,7 @@ final class MCPQueryService {
     private func pageOffset(
         cursor: String?,
         metadata: AutomationDatasetMetadata,
-        context: MCPClientAccessContext,
+        context: MCPAccessContext,
         tool: MCPToolName,
         querySignature: String
     ) throws -> Int {
@@ -552,7 +551,7 @@ final class MCPQueryService {
         let value = try MCPPageCursor.decode(cursor)
         try value.validate(
             metadata: metadata,
-            clientID: context.client.id,
+            credentialID: context.credential.id,
             toolName: tool,
             querySignature: querySignature
         )
@@ -564,7 +563,7 @@ final class MCPQueryService {
         pageSize requestedPageSize: Int?,
         offset: Int,
         metadata: AutomationDatasetMetadata,
-        context: MCPClientAccessContext,
+        context: MCPAccessContext,
         tool: MCPToolName,
         querySignature: String,
         incomplete: Bool = false,
@@ -578,7 +577,7 @@ final class MCPQueryService {
             nextCursor = try MCPPageCursor(
                 datasetID: metadata.id,
                 datasetRevision: metadata.revision,
-                clientID: context.client.id,
+                credentialID: context.credential.id,
                 toolName: tool,
                 querySignature: querySignature,
                 nextOffset: end
@@ -601,19 +600,23 @@ final class MCPQueryService {
 
 private actor MCPAppleIconSelectionTokenStore {
     private struct Entry: Sendable {
-        let clientID: UUID
+        let credentialID: UUID
         let url: URL
         let expiresAt: Date
     }
 
     private var entries: [String: Entry] = [:]
 
-    func issue(results: [AppleIconSearchResult], clientID: UUID) -> [MCPAppleIconCandidateDTO] {
+    func issue(results: [AppleIconSearchResult], credentialID: UUID) -> [MCPAppleIconCandidateDTO] {
         removeExpired()
         return results.compactMap { result in
             guard let token = try? randomToken() else { return nil }
             let expiresAt = Date.now.addingTimeInterval(10 * 60)
-            entries[token] = Entry(clientID: clientID, url: result.artworkURL, expiresAt: expiresAt)
+            entries[token] = Entry(
+                credentialID: credentialID,
+                url: result.artworkURL,
+                expiresAt: expiresAt
+            )
             return MCPAppleIconCandidateDTO(
                 id: result.id,
                 name: result.name,
@@ -624,13 +627,13 @@ private actor MCPAppleIconSelectionTokenStore {
         }
     }
 
-    func consume(_ token: String, clientID: UUID) throws -> URL {
-        try resolve(token, clientID: clientID, consume: true)
+    func consume(_ token: String, credentialID: UUID) throws -> URL {
+        try resolve(token, credentialID: credentialID, consume: true)
     }
 
-    func resolve(_ token: String, clientID: UUID, consume: Bool) throws -> URL {
+    func resolve(_ token: String, credentialID: UUID, consume: Bool) throws -> URL {
         removeExpired()
-        guard let entry = entries[token], entry.clientID == clientID else {
+        guard let entry = entries[token], entry.credentialID == credentialID else {
             throw MCPBusinessError(.invalidFieldValue, message: "Apple 图标选择令牌无效或已过期。")
         }
         if consume { entries.removeValue(forKey: token) }

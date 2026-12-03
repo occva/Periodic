@@ -41,7 +41,7 @@ struct MCPSubscriptionDTO: Codable, Sendable {
     let createdAt: Date
     let updatedAt: Date
 
-    init(_ value: SubscriptionDTO, policy: MCPAccessPolicy) {
+    init(_ value: SubscriptionDTO) {
         id = value.id
         name = value.name
         symbolName = value.symbolName
@@ -53,16 +53,16 @@ struct MCPSubscriptionDTO: Codable, Sendable {
         cycleMonths = value.cycleMonths
         money = MCPMoneyDTO(value.money)
         hasSharing = value.sharing != nil
-        sharing = policy.allows(.notesRead) ? value.sharing : nil
-        note = policy.allows(.notesRead) ? value.note : nil
+        sharing = value.sharing
+        note = value.note
         reminderEnabled = value.reminderEnabled
         reminderAdvanceDays = value.reminderAdvanceDays
         reminderMinuteOfDay = value.reminderMinuteOfDay
         automaticallyRenews = value.automaticallyRenews
         hasCustomIcon = value.iconURLString != nil
         iconResourceName = value.iconResourceName
-        accountLabel = policy.allows(.notesRead) ? value.accountLabel : nil
-        managementURL = policy.allows(.notesRead) ? value.managementURL?.rawValue : nil
+        accountLabel = value.accountLabel
+        managementURL = value.managementURL?.rawValue
         associations = value.associations
         revision = String(value.revision)
         createdAt = value.createdAt
@@ -86,7 +86,7 @@ struct MCPPeriodDTO: Codable, Sendable {
     let createdAt: Date
     let updatedAt: Date
 
-    init(_ value: SubscriptionPeriodDTO, policy: MCPAccessPolicy) {
+    init(_ value: SubscriptionPeriodDTO) {
         id = value.id
         subscriptionID = value.subscriptionID
         billingKind = value.billingKind.rawValue
@@ -95,8 +95,8 @@ struct MCPPeriodDTO: Codable, Sendable {
         end = value.end
         money = value.money.map(MCPMoneyDTO.init)
         hasSharing = value.sharing != nil
-        sharing = policy.allows(.notesRead) ? value.sharing : nil
-        note = policy.allows(.notesRead) ? value.note : nil
+        sharing = value.sharing
+        note = value.note
         source = value.source.rawValue
         revision = String(value.revision)
         createdAt = value.createdAt
@@ -119,7 +119,7 @@ struct MCPPaymentDTO: Codable, Sendable {
     let createdAt: Date
     let updatedAt: Date
 
-    init(_ value: SubscriptionPaymentDTO, policy: MCPAccessPolicy) {
+    init(_ value: SubscriptionPaymentDTO) {
         id = value.id
         subscriptionID = value.subscriptionID
         periodRecordID = value.periodRecordID
@@ -128,7 +128,7 @@ struct MCPPaymentDTO: Codable, Sendable {
         money = MCPMoneyDTO(value.money)
         periodStart = value.periodStart
         periodEnd = value.periodEnd
-        note = policy.allows(.notesRead) ? value.note : nil
+        note = value.note
         attachmentCount = value.attachmentReferences.count
         revision = String(value.revision)
         createdAt = value.createdAt
@@ -208,7 +208,6 @@ struct MCPCapabilitiesDTO: Codable, Sendable {
     let protocolVersion: String
     let dtoVersion: Int
     let globalMode: MCPAccessMode
-    let clientMode: MCPAccessMode
     let effectiveMode: MCPAccessMode
     let permissions: [MCPPermission]
     let datasetID: UUID

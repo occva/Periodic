@@ -197,16 +197,16 @@ struct SubscriptionMaintenanceTests {
     }
 
     @Test func appSchemaHasExplicitVersionsAndMigration() {
-        let schema = Schema(versionedSchema: AppSchemaV8.self)
+        let schema = Schema(versionedSchema: AppSchemaV9.self)
 
-        #expect(schema.version == Schema.Version(8, 0, 0))
-        #expect(schema.entities.count == AppSchemaV8.models.count)
-        #expect(AppSchemaMigrationPlan.schemas.count == 8)
-        #expect(AppSchemaMigrationPlan.stages.count == 7)
+        #expect(schema.version == Schema.Version(9, 0, 0))
+        #expect(schema.entities.count == AppSchemaV9.models.count)
+        #expect(AppSchemaMigrationPlan.schemas.count == 9)
+        #expect(AppSchemaMigrationPlan.stages.count == 8)
     }
 
     @MainActor
-    @Test func versionSevenStoreMigratesToVersionEightWithoutDataLoss() throws {
+    @Test func versionSevenStoreMigratesToVersionNineWithoutDataLoss() throws {
         let directory = FileManager.default.temporaryDirectory
             .appending(path: UUID().uuidString, directoryHint: .isDirectory)
         let storeURL = directory.appending(path: "Periodic.store")
@@ -255,7 +255,7 @@ struct SubscriptionMaintenanceTests {
         }
 
         let migratedContainer = try PersistenceController(storeURL: storeURL).makeContainer(
-            schema: Schema(versionedSchema: AppSchemaV8.self),
+            schema: Schema(versionedSchema: AppSchemaV9.self),
             migrationPlan: AppSchemaMigrationPlan.self
         )
         let context = ModelContext(migratedContainer)
@@ -266,6 +266,53 @@ struct SubscriptionMaintenanceTests {
         #expect(try context.fetch(FetchDescriptor<SubscriptionSharingRecord>()).map(\.planData) == [sharingData])
         #expect(try context.fetch(FetchDescriptor<DatasetMetadataRecord>()).first?.revision == 42)
         #expect(try context.fetch(FetchDescriptor<SubscriptionAssociationRecord>()).isEmpty)
+    }
+
+    @MainActor
+    @Test func legacyVersionEightStoreMigratesToVersionNineWithoutDataLoss() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        let storeURL = directory.appending(path: "Periodic.store")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let subscriptionID = UUID()
+        let periodID = UUID()
+        let currentPlan = Data("current-plan".utf8)
+        let historicalSnapshot = Data("historical-snapshot".utf8)
+
+        do {
+            let legacyContainer = try PersistenceController(storeURL: storeURL).makeContainer(
+                schema: Schema(versionedSchema: LegacyAppSchemaV8.self)
+            )
+            let context = ModelContext(legacyContainer)
+            context.insert(LegacyAppSchemaV8.SubscriptionAssociationRecord(
+                subscriptionID: subscriptionID,
+                periodID: nil,
+                planData: currentPlan,
+                accountLabel: "owner@example.com",
+                managementURLString: "https://example.com/manage"
+            ))
+            context.insert(LegacyAppSchemaV8.SubscriptionAssociationRecord(
+                subscriptionID: subscriptionID,
+                periodID: periodID,
+                planData: historicalSnapshot
+            ))
+            try context.save()
+        }
+
+        let persistence = PersistenceController(storeURL: storeURL)
+        #expect(try persistence.storeMetadataChecksumMatches(LegacyAppSchemaV8.self))
+        #expect(try !persistence.storeMetadataChecksumMatches(AppSchemaV8.self))
+        let services = AppServices(persistence: persistence, inMemory: false)
+        let migratedContainer = try #require(services.modelContainer)
+        let records = try ModelContext(migratedContainer).fetch(
+            FetchDescriptor<SubscriptionAssociationRecord>()
+        )
+
+        #expect(records.count == 1)
+        #expect(records.first?.subscriptionID == subscriptionID)
+        #expect(records.first?.planData == currentPlan)
+        #expect(records.first?.accountLabel == "owner@example.com")
+        #expect(records.first?.managementURLString == "https://example.com/manage")
     }
 
     @MainActor

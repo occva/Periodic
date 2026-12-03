@@ -30,14 +30,14 @@ actor MCPProposalRegistry {
     private var entries: [UUID: Entry] = [:]
 
     func existingOperation(
-        clientID: UUID,
+        credentialID: UUID,
         tool: MCPToolName,
         idempotencyKey: UUID,
         payloadDigest: String
     ) throws -> MCPMutationOperation? {
         purgeExpiredReceipts()
         guard var entry = entries.values.first(where: {
-            $0.operation.clientID == clientID
+            $0.operation.credentialID == credentialID
                 && $0.operation.toolName == tool
                 && $0.operation.idempotencyKey == idempotencyKey
         }) else { return nil }
@@ -48,8 +48,7 @@ actor MCPProposalRegistry {
     }
 
     func register(
-        clientID: UUID,
-        clientName: String,
+        credentialID: UUID,
         tool: MCPToolName,
         idempotencyKey: UUID,
         payload: Data,
@@ -62,13 +61,15 @@ actor MCPProposalRegistry {
         expiresAt: Date
     ) throws -> Registration {
         guard let existing = try existingOperation(
-            clientID: clientID, tool: tool, idempotencyKey: idempotencyKey, payloadDigest: payloadDigest
+            credentialID: credentialID,
+            tool: tool,
+            idempotencyKey: idempotencyKey,
+            payloadDigest: payloadDigest
         ) else {
             let now = Date.now
             let operation = MCPMutationOperation(
                 id: UUID(),
-                clientID: clientID,
-                clientName: clientName,
+                credentialID: credentialID,
                 toolName: tool,
                 idempotencyKey: idempotencyKey,
                 summary: summary,
@@ -80,8 +81,6 @@ actor MCPProposalRegistry {
                 createdAt: now,
                 expiresAt: expiresAt,
                 decidedAt: nil,
-                decisionSource: nil,
-                confirmationDigest: nil,
                 rejectionReason: nil,
                 resultData: nil,
                 errorCode: nil,
@@ -98,9 +97,10 @@ actor MCPProposalRegistry {
         return Registration(operation: existing, wasCreated: false)
     }
 
-    func operation(id: UUID, clientID: UUID? = nil) throws -> MCPMutationOperation {
+    func operation(id: UUID, credentialID: UUID? = nil) throws -> MCPMutationOperation {
         purgeExpiredReceipts()
-        guard var entry = entries[id], clientID == nil || entry.operation.clientID == clientID else {
+        guard var entry = entries[id],
+              credentialID == nil || entry.operation.credentialID == credentialID else {
             throw RegistryError.operationNotFound
         }
         expireIfNeeded(&entry)
@@ -127,33 +127,16 @@ actor MCPProposalRegistry {
             .sorted { $0.createdAt < $1.createdAt }
     }
 
-    func markExecuting(
-        id: UUID,
-        source: MCPApprovalDecisionSource = .native,
-        confirmationDigest: String? = nil
-    ) throws -> MCPMutationOperation {
-        try transition(
-            id: id,
-            from: .awaitingUserConfirmation,
-            to: .executing,
-            decisionSource: source,
-            confirmationDigest: confirmationDigest
-        )
+    func markExecuting(id: UUID) throws -> MCPMutationOperation {
+        try transition(id: id, from: .awaitingUserConfirmation, to: .executing)
     }
 
-    func reject(
-        id: UUID,
-        reason: String?,
-        source: MCPApprovalDecisionSource = .native,
-        confirmationDigest: String? = nil
-    ) throws -> MCPMutationOperation {
+    func reject(id: UUID, reason: String?) throws -> MCPMutationOperation {
         try finish(
             id: id,
             from: .awaitingUserConfirmation,
             status: .rejected,
-            rejectionReason: reason,
-            decisionSource: source,
-            confirmationDigest: confirmationDigest
+            rejectionReason: reason
         )
     }
 
@@ -162,8 +145,15 @@ actor MCPProposalRegistry {
     }
 
     func fail(id: UUID, code: MCPBusinessErrorCode, message: String) throws -> MCPMutationOperation {
-        try finish(id: id, from: .executing, status: .failed, errorCode: code, errorMessage: message)
+        try finish(
+            id: id,
+            from: .executing,
+            status: .failed,
+            errorCode: code,
+            errorMessage: message
+        )
     }
+
     func conflict(
         id: UUID,
         from expected: MCPMutationOperationStatus = .awaitingUserConfirmation,
@@ -179,11 +169,10 @@ actor MCPProposalRegistry {
         )
     }
 
-
-    func rejectPending(clientID: UUID, reason: String) {
+    func rejectPending(credentialID: UUID, reason: String) {
         for id in entries.keys {
             guard var entry = entries[id],
-                  entry.operation.clientID == clientID,
+                  entry.operation.credentialID == credentialID,
                   entry.operation.status == .awaitingUserConfirmation else { continue }
             entry.operation = replacing(
                 entry.operation,
@@ -214,19 +203,12 @@ actor MCPProposalRegistry {
     private func transition(
         id: UUID,
         from expected: MCPMutationOperationStatus,
-        to status: MCPMutationOperationStatus,
-        decisionSource: MCPApprovalDecisionSource? = nil,
-        confirmationDigest: String? = nil
+        to status: MCPMutationOperationStatus
     ) throws -> MCPMutationOperation {
         guard var entry = entries[id] else { throw RegistryError.operationNotFound }
         expireIfNeeded(&entry)
         guard entry.operation.status == expected else { throw RegistryError.invalidTransition }
-        entry.operation = replacing(
-            entry.operation,
-            status: status,
-            decisionSource: decisionSource,
-            confirmationDigest: confirmationDigest
-        )
+        entry.operation = replacing(entry.operation, status: status)
         entries[id] = entry
         return entry.operation
     }
@@ -236,8 +218,6 @@ actor MCPProposalRegistry {
         from expected: MCPMutationOperationStatus,
         status: MCPMutationOperationStatus,
         rejectionReason: String? = nil,
-        decisionSource: MCPApprovalDecisionSource? = nil,
-        confirmationDigest: String? = nil,
         resultData: Data? = nil,
         errorCode: MCPBusinessErrorCode? = nil,
         errorMessage: String? = nil
@@ -250,8 +230,6 @@ actor MCPProposalRegistry {
             status: status,
             rejectionReason: rejectionReason,
             decidedAt: .now,
-            decisionSource: decisionSource,
-            confirmationDigest: confirmationDigest,
             resultData: resultData,
             errorCode: errorCode,
             errorMessage: errorMessage
@@ -280,16 +258,13 @@ actor MCPProposalRegistry {
         status: MCPMutationOperationStatus,
         rejectionReason: String? = nil,
         decidedAt: Date? = nil,
-        decisionSource: MCPApprovalDecisionSource? = nil,
-        confirmationDigest: String? = nil,
         resultData: Data? = nil,
         errorCode: MCPBusinessErrorCode? = nil,
         errorMessage: String? = nil
     ) -> MCPMutationOperation {
         MCPMutationOperation(
             id: operation.id,
-            clientID: operation.clientID,
-            clientName: operation.clientName,
+            credentialID: operation.credentialID,
             toolName: operation.toolName,
             idempotencyKey: operation.idempotencyKey,
             summary: operation.summary,
@@ -301,8 +276,6 @@ actor MCPProposalRegistry {
             createdAt: operation.createdAt,
             expiresAt: operation.expiresAt,
             decidedAt: decidedAt ?? operation.decidedAt,
-            decisionSource: decisionSource ?? operation.decisionSource,
-            confirmationDigest: confirmationDigest ?? operation.confirmationDigest,
             rejectionReason: rejectionReason ?? operation.rejectionReason,
             resultData: resultData ?? operation.resultData,
             errorCode: errorCode ?? operation.errorCode,

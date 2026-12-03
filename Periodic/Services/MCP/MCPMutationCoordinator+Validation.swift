@@ -4,7 +4,7 @@ extension MCPMutationCoordinator {
     func validateAndDescribe(
         tool: MCPToolName,
         arguments: MCPMutationArguments,
-        context: MCPClientAccessContext,
+        context: MCPAccessContext,
         expectedSourceRevision: Int64? = nil
     ) async throws -> MCPMutationPlan {
         if let minuteOfDay = arguments.reminderMinuteOfDay,
@@ -22,7 +22,7 @@ extension MCPMutationCoordinator {
             )
         }
         if let token = arguments.appleIconSelectionToken {
-            try await services.mcpQueries.validateAppleIconToken(token, clientID: context.client.id)
+            try await services.mcpQueries.validateAppleIconToken(token, credentialID: context.credential.id)
         }
 
         switch tool {
@@ -457,10 +457,10 @@ extension MCPMutationCoordinator {
     }
 
     private func authorizedLinkedPayment(
-        _ arguments: MCPLinkedPaymentArguments?, context: MCPClientAccessContext
+        _ arguments: MCPLinkedPaymentArguments?, context: MCPAccessContext
     ) throws -> SubscriptionLinkedPaymentInput? {
         if arguments != nil, !context.policy.allows(.paymentsPropose) {
-            throw MCPBusinessError(.sensitiveScopeDenied, message: "登记付款需要 payments.propose 权限。")
+            throw MCPBusinessError(.sensitiveScopeDenied, message: "当前全局模式不允许登记付款提案。")
         }
         return try linkedPayment(arguments)
     }

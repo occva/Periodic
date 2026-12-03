@@ -1,3 +1,4 @@
+import CoreData
 import Foundation
 import SwiftData
 
@@ -53,5 +54,33 @@ struct PersistenceController {
             migrationPlan: migrationPlan,
             configurations: [configuration]
         )
+    }
+
+    func storeMetadataChecksumMatches(
+        _ versionedSchema: any VersionedSchema.Type
+    ) throws -> Bool {
+        guard FileManager.default.fileExists(atPath: storeURL.path) else { return false }
+        let checksumKey = "NSStoreModelVersionChecksumKey"
+        let storeMetadata = try NSPersistentStoreCoordinator.metadataForPersistentStore(
+            type: .sqlite,
+            at: storeURL
+        )
+        guard let storeChecksum = storeMetadata[checksumKey] as? NSObject else { return false }
+
+        let probeDirectory = FileManager.default.temporaryDirectory
+            .appending(path: "PeriodicSchemaProbe-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: probeDirectory) }
+        let probeURL = probeDirectory.appending(path: "probe.store")
+        let probeContainer = try PersistenceController(storeURL: probeURL).makeContainer(
+            schema: Schema(versionedSchema: versionedSchema)
+        )
+        let expectedMetadata = try withExtendedLifetime(probeContainer) {
+            try NSPersistentStoreCoordinator.metadataForPersistentStore(
+                type: .sqlite,
+                at: probeURL
+            )
+        }
+        guard let expectedChecksum = expectedMetadata[checksumKey] as? NSObject else { return false }
+        return storeChecksum.isEqual(expectedChecksum)
     }
 }

@@ -25,6 +25,16 @@ struct MCPProtocolRequest: Decodable, Sendable {
             }
         }
     }
+    struct InitializeParams: Sendable {
+        struct ClientInfo: Sendable {
+            let name: String
+            let version: String
+        }
+
+        let protocolVersion: String
+        let capabilities: [String: MCPJSONValue]
+        let clientInfo: ClientInfo
+    }
 
     let jsonrpc: String
     let id: Identifier?
@@ -32,11 +42,29 @@ struct MCPProtocolRequest: Decodable, Sendable {
     let params: [String: MCPJSONValue]?
 
     var protocolVersion: String? {
+        if case .string(let version)? = params?["protocolVersion"] {
+            return version
+        }
         guard case .object(let metadata)? = params?["_meta"],
               case .string(let version)? = metadata["io.modelcontextprotocol/protocolVersion"] else {
             return nil
         }
         return version
+    }
+
+    var initializeParams: InitializeParams? {
+        guard case .string(let protocolVersion)? = params?["protocolVersion"],
+              case .object(let capabilities)? = params?["capabilities"],
+              case .object(let clientInfo)? = params?["clientInfo"],
+              case .string(let clientName)? = clientInfo["name"],
+              case .string(let clientVersion)? = clientInfo["version"] else {
+            return nil
+        }
+        return InitializeParams(
+            protocolVersion: protocolVersion,
+            capabilities: capabilities,
+            clientInfo: InitializeParams.ClientInfo(name: clientName, version: clientVersion)
+        )
     }
 
     var toolName: String? {

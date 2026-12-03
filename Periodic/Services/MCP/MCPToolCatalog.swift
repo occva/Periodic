@@ -13,7 +13,7 @@ enum MCPToolCatalog {
                 inputSchema: inputSchema(for: contract.name),
                 readOnlyHint: contract.isReadOnly,
                 destructiveHint: contract.isDestructive,
-                idempotentHint: contract.requiresFullMode,
+                idempotentHint: contract.isIdempotent,
                 openWorldHint: contract.name == .searchAppleIcons
             )
         }
@@ -93,17 +93,6 @@ enum MCPToolCatalog {
             object(pageFields)
         case .getOperation:
             object(["operationID": uuid], required: ["operationID"])
-        case .approveOperations:
-            object([
-                "operationIDs": array(uuid),
-                "userConfirmation": string
-            ], required: ["operationIDs", "userConfirmation"])
-        case .rejectOperations:
-            object([
-                "operationIDs": array(uuid),
-                "userConfirmation": string,
-                "reason": string
-            ], required: ["operationIDs", "userConfirmation"])
         case .searchSubscriptions:
             object([
                 "query": string,

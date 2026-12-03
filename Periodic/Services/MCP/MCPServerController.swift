@@ -1,4 +1,3 @@
-import AppKit
 import Foundation
 import Observation
 
@@ -16,8 +15,7 @@ final class MCPServerController {
     private(set) var isRunning = false
     private(set) var error: PresentedError?
     private(set) var pendingOperations: [MCPMutationOperation] = []
-    private(set) var pendingAuthorizationRequests: [MCPConnectionAuthorizationRequest] = []
-    private(set) var authorizedClients: [MCPClientRecord] = []
+    private(set) var sharedCredential: MCPSharedCredential?
     private(set) var port: Int
     private(set) var isEnabled: Bool
 
@@ -41,7 +39,6 @@ final class MCPServerController {
     }
 
     var endpoint: String { "http://127.0.0.1:\(port)/mcp" }
-    private var oauthIssuer: String { "http://127.0.0.1:\(port)" }
 
     func startMonitoring() {
         guard monitorTask == nil else { return }
@@ -59,17 +56,11 @@ final class MCPServerController {
     }
 
     func refreshState() async {
-        let previousRequestIDs = Set(pendingAuthorizationRequests.map(\.id))
-        let authorizationRequests = await services.mcpOAuth.pendingRequests()
-        pendingAuthorizationRequests = authorizationRequests
-        if authorizationRequests.contains(where: { !previousRequestIDs.contains($0.id) }) {
-            NSApp.activate(ignoringOtherApps: true)
-        }
         do {
-            authorizedClients = try await services.mcpAuthorization.clientRecords()
+            sharedCredential = try await services.mcpAuthorization.sharedCredential()
         } catch {
-            authorizedClients = []
-            self.error = PresentedError(error, title: "无法读取 MCP 授权应用")
+            sharedCredential = nil
+            self.error = PresentedError(error, title: "无法读取 MCP 共享访问凭据")
         }
         await refreshPendingOperations()
     }
@@ -160,18 +151,14 @@ final class MCPServerController {
         )
     }
 
-    func approveAuthorization(requestID: UUID) async throws {
-        try await services.mcpOAuth.approve(requestID: requestID, issuer: oauthIssuer)
+    func issueSharedCredential() async throws -> MCPSharedCredentialIssue {
+        let issue = try await services.mcpAuthorization.issueSharedCredential()
         await refreshState()
+        return issue
     }
 
-    func rejectAuthorization(requestID: UUID) async throws {
-        try await services.mcpOAuth.reject(requestID: requestID, issuer: oauthIssuer)
-        await refreshState()
-    }
-
-    func revokeClient(id: UUID) async throws {
-        try await services.mcpAuthorization.revokeClient(id: id)
+    func revokeSharedCredential() async throws {
+        try await services.mcpAuthorization.revokeSharedCredential()
         await refreshState()
     }
 
@@ -247,12 +234,11 @@ final class MCPServerController {
     }
 
     private func shutDownServer() async {
-        let issuer = "http://127.0.0.1:\(runningPort ?? port)"
         isRunning = false
         // Drain admitted requests before the final sweep so none can register afterward.
         await server.stop()
         runningPort = nil
-        await services.mcpOAuth.rejectAllPending(issuer: issuer)
+        try? await services.mcpAuthorization.flushUsage()
         await services.mcpProposals.rejectAllPending(reason: "MCP_SERVER_STOPPED")
         await refreshState()
         AppLog.lifecycle.info("MCP server stopped")
