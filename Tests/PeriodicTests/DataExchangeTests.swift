@@ -16,6 +16,51 @@ struct DataExchangeTests {
         #expect(decoded.snapshot.categories.map(\.name) == ["Cafe", name])
     }
 
+    @Test(arguments: [String?.none] + AppDestination.allCases.map { Optional($0.rawValue) })
+    func packageRoundTripsDefaultDestinationSetting(defaultDestination: String?) throws {
+        var snapshot = DataPackageSnapshot.empty
+        snapshot.settings = DataPackageSettings(
+            appearance: AppAppearance.system.rawValue,
+            language: AppLanguage.system.rawValue,
+            defaultCurrency: CurrencyCode.cny.rawValue,
+            selectedCurrencies: CurrencyCode.cny.rawValue,
+            usesCurrencySymbols: false,
+            menuBarEnabled: true,
+            menuBarDueHorizon: DueHorizon.fifteenDays.rawValue,
+            menuBarShowsForecasts: true,
+            exchangeRateBaseCurrency: CurrencyCode.cny.rawValue,
+            defaultDestination: defaultDestination
+        )
+
+        let encoded = try DataPackageCodec.encode(snapshot: snapshot, assets: [:])
+        let decoded = try DataPackageCodec.decode(
+            fileWrapper: DataPackageCodec.fileWrapper(for: encoded)
+        )
+
+        #expect(decoded.snapshot.settings?.defaultDestination == defaultDestination)
+    }
+
+    @Test(arguments: ["", "unsupported"])
+    func packageRejectsInvalidDefaultDestinationSetting(defaultDestination: String) throws {
+        var snapshot = DataPackageSnapshot.empty
+        snapshot.settings = DataPackageSettings(
+            appearance: AppAppearance.system.rawValue,
+            language: AppLanguage.system.rawValue,
+            defaultCurrency: CurrencyCode.cny.rawValue,
+            selectedCurrencies: CurrencyCode.cny.rawValue,
+            usesCurrencySymbols: false,
+            menuBarEnabled: true,
+            menuBarDueHorizon: DueHorizon.fifteenDays.rawValue,
+            menuBarShowsForecasts: true,
+            exchangeRateBaseCurrency: CurrencyCode.cny.rawValue,
+            defaultDestination: defaultDestination
+        )
+
+        #expect(throws: DataExchangeError.self) {
+            try DataPackageCodec.encode(snapshot: snapshot, assets: [:])
+        }
+    }
+
     @MainActor
     @Test func legacyDuplicateCategoriesCanBeExportedAndInspected() async throws {
         let services = AppServices(inMemory: true)

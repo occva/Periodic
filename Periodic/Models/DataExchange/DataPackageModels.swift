@@ -430,6 +430,7 @@ struct DataPackageSettings: Codable, Equatable, Sendable {
     let menuBarDueHorizon: Int
     let menuBarShowsForecasts: Bool
     let exchangeRateBaseCurrency: String?
+    let defaultDestination: String?
 
     init(
         appearance: String?,
@@ -440,7 +441,8 @@ struct DataPackageSettings: Codable, Equatable, Sendable {
         menuBarEnabled: Bool,
         menuBarDueHorizon: Int,
         menuBarShowsForecasts: Bool,
-        exchangeRateBaseCurrency: String?
+        exchangeRateBaseCurrency: String?,
+        defaultDestination: String? = nil
     ) {
         self.appearance = appearance
         self.language = language
@@ -451,6 +453,7 @@ struct DataPackageSettings: Codable, Equatable, Sendable {
         self.menuBarDueHorizon = menuBarDueHorizon
         self.menuBarShowsForecasts = menuBarShowsForecasts
         self.exchangeRateBaseCurrency = exchangeRateBaseCurrency
+        self.defaultDestination = defaultDestination
     }
 }
 

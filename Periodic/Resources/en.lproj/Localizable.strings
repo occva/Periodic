@@ -7,6 +7,7 @@
 "通用" = "General";
 "显示" = "Display";
 "外观" = "Appearance";
+"默认打开页面" = "Default Opening Page";
 "默认时间轴范围" = "Default Timeline Range";
 "跟随系统" = "System";
 "浅色" = "Light";
@@ -818,7 +819,6 @@
 "全局访问模式" = "Global Access Mode";
 "只读" = "Read Only";
 "完整" = "Full";
-"服务仅监听 127.0.0.1。所有本机 agent 共用一份访问凭据；完整模式只允许创建提案，正式写入仍需在 Periodic 中确认。" = "The service listens only on 127.0.0.1. All local agents share one credential; Full mode can only create proposals, and writes still require confirmation in Periodic.";
 "共享访问凭据" = "Shared Access Credential";
 "未配置" = "Not Configured";
 "已过期" = "Expired";
@@ -832,7 +832,6 @@
 "撤销共享凭据？" = "Revoke Shared Credential?";
 "所有 MCP 客户端将立即断开，尚未执行的提案将被拒绝。" = "All MCP clients will disconnect immediately, and pending proposals will be rejected.";
 "撤销" = "Revoke";
-"token 初始有效 7 天；每次成功连接都会自动续期 7 天且 token 不变。连续 7 天未使用后，需要重新生成并更新 MCP 客户端配置。" = "The token is initially valid for 7 days. Each successful connection extends it by 7 days without changing the token. After 7 days without use, regenerate it and update MCP client configurations.";
 "待确认操作" = "Pending Operations";
 "运行中" = "Running";
 "启动失败" = "Start Failed";

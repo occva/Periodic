@@ -381,6 +381,7 @@ enum DataPackageCodec {
               settings.language.map({ AppLanguage(rawValue: $0) != nil }) ?? true,
               settings.defaultCurrency.map({ CurrencyCode(rawValue: $0) != nil }) ?? true,
               settings.exchangeRateBaseCurrency.map({ CurrencyCode(rawValue: $0) != nil }) ?? true,
+              settings.defaultDestination.map({ AppDestination(rawValue: $0) != nil }) ?? true,
               DueHorizon(rawValue: settings.menuBarDueHorizon) != nil else {
             throw DataExchangeError.invalidRecord("设置包含无法识别的值")
         }

@@ -10,6 +10,24 @@ struct SubscriptionDomainTests {
         #expect(TimelinePreferences.normalizedRangeRawValue(999) == 60)
     }
 
+    @Test func defaultDestinationPreferenceFallsBackToDashboard() throws {
+        let suiteName = "SubscriptionDomainTests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        #expect(AppPreferenceValues.defaultDestination(in: defaults) == .dashboard)
+
+        for destination in AppDestination.allCases {
+            defaults.set(destination.rawValue, forKey: PreferenceKey.defaultDestination)
+            #expect(AppPreferenceValues.defaultDestination(in: defaults) == destination)
+            #expect(AppDestination.normalizedRawValue(destination.rawValue) == destination.rawValue)
+        }
+
+        defaults.set("unsupported", forKey: PreferenceKey.defaultDestination)
+        #expect(AppPreferenceValues.defaultDestination(in: defaults) == .dashboard)
+        #expect(AppDestination.normalizedRawValue("unsupported") == AppDestination.dashboard.rawValue)
+    }
+
     @Test func reminderScopesUseTheExpectedOrderAndTitles() {
         #expect(SubscriptionReminderScope.allCases == [.all, .today, .pendingRenewal])
         #expect(

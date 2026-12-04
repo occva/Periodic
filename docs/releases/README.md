@@ -2,7 +2,7 @@
 
 ## 版本事实
 
-- `Configurations/Base.xcconfig` 中 `MARKETING_VERSION = 1.1.1` 是展示版本；`CURRENT_PROJECT_VERSION = 5` 是更新排序使用的构建号。
+- `Configurations/Base.xcconfig` 中 `MARKETING_VERSION = 1.1.2` 是展示版本；`CURRENT_PROJECT_VERSION = 6` 是更新排序使用的构建号。
 - 每次正式发布必须递增构建号，即使展示版本的层级或编号发生变化，也不能复用旧构建号。
 - 不改动 bundle identifier、SwiftData 迁移版本、正式数据库或资源目录。更新替换应用包，原本的数据库迁移入口继续负责打开用户数据。
 - 1.0.0 是包含更新器的首个版本；此前从源码运行的 0.1.0 没有更新器，需要手动安装 DMG。
@@ -51,11 +51,11 @@ build/DerivedData/SourcePackages/artifacts/sparkle/Sparkle/bin/generate_keys --a
 ./script/release.sh --local
 ```
 
-`--local` 构建仅包含 arm64 的 Release 应用并检查版本、更新配置、框架组件和代码签名，生成 `dist/1.1.1-local/Periodic-1.1.1-local.dmg`。它不会公证、生成公开 appcast 或发布 GitHub Release。可用于本地检查包结构与安装引导。
+`--local` 构建仅包含 arm64 的 Release 应用并检查版本、更新配置、框架组件和代码签名，生成 `dist/1.1.2-local/Periodic-1.1.2-local.dmg`。它不会公证、生成公开 appcast 或发布 GitHub Release。可用于本地检查包结构与安装引导。
 
 ## 未公证版本打包与发布
 
-1.0.0、1.0.1、1.0.2、1.1.0 与 1.1.1 无 Developer ID 凭据，使用临时代码签名分发，未经 Apple 公证。更新包和 feed 仍必须使用 Sparkle 私钥签名。这两类签名职责不同：Sparkle 签名验证更新来源，不替代 Apple 首次打开时的信任判断。
+1.0.0、1.0.1、1.0.2、1.1.0、1.1.1 与 1.1.2 无 Developer ID 凭据，使用临时代码签名分发，未经 Apple 公证。更新包和 feed 仍必须使用 Sparkle 私钥签名。这两类签名职责不同：Sparkle 签名验证更新来源，不替代 Apple 首次打开时的信任判断。
 
 临时签名模式关闭 Hardened Runtime，并按从内到外的顺序为 Sparkle 辅助程序、XPC、框架和主应用统一临时签名，保留各自 entitlements 和 App Sandbox。避免主程序无团队签名、框架保留第三方团队签名造成启动或安装器通信失败。
 
@@ -65,7 +65,7 @@ build/DerivedData/SourcePackages/artifacts/sparkle/Sparkle/bin/generate_keys --a
 # 生成正式包与签名 feed
 ./script/release.sh --unnotarized
 
-# 完成校验后公开发布 v1.1.1
+# 完成校验后公开发布 v1.1.2
 ./script/release.sh --unnotarized --publish
 ```
 
@@ -83,7 +83,7 @@ export NOTARYTOOL_PROFILE='Periodic-notary'
 # 只生成正式包，不发布
 ./script/release.sh
 
-# 完成相同校验后公开发布 v1.1.1
+# 完成相同校验后公开发布 v1.1.2
 ./script/release.sh --publish
 ```
 

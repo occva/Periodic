@@ -6,7 +6,8 @@ struct ContentView: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
     @SceneStorage("window.instanceID") private var windowIDText = UUID().uuidString
-    @SceneStorage("window.destination") private var destinationID = AppDestination.dashboard.rawValue
+    @SceneStorage("window.destination") private var destinationID =
+        AppPreferenceValues.defaultDestination.rawValue
     @SceneStorage("window.sidebarVisible") private var sidebarVisible = true
     @State private var session = WindowSession(
         timelineRange: AppPreferenceValues.defaultTimelineRange
@@ -14,6 +15,7 @@ struct ContentView: View {
     @State private var pendingTemplatePreset: SubscriptionTemplatePreset?
     @State private var pendingWindowRoute: MainWindowRoute?
     @State private var mcpApprovalOperation: MCPMutationOperation?
+    @State private var hasAppliedDefaultDestination = false
 
     private var windowID: UUID {
         UUID(uuidString: windowIDText) ?? UUID()
@@ -247,6 +249,7 @@ struct ContentView: View {
             MCPApprovalView(operation: operation)
         }
         .task {
+            applyDefaultDestinationIfNeeded()
             await session.loadInitialData(using: services)
             applyPendingWindowRoute()
             receiveNotificationSelection()
@@ -297,6 +300,12 @@ struct ContentView: View {
         }
     }
 
+    private func applyDefaultDestinationIfNeeded() {
+        guard !hasAppliedDefaultDestination else { return }
+        destinationID = AppPreferenceValues.defaultDestination.rawValue
+        hasAppliedDefaultDestination = true
+    }
+
     private func receiveWindowRoute() {
         guard let route = windowRouter.consumeRoute(for: windowID) else { return }
         pendingWindowRoute = route
@@ -311,6 +320,7 @@ struct ContentView: View {
 
 
     private func applyPendingWindowRoute() {
+        applyDefaultDestinationIfNeeded()
         guard let route = pendingWindowRoute else { return }
         switch route {
         case .dashboard(let dueHorizon):

@@ -9,6 +9,16 @@ enum AppDestination: String, CaseIterable, Identifiable {
     case templates
 
     var id: String { rawValue }
+    static let defaultDestination = AppDestination.dashboard
+
+    static func destination(for rawValue: String?) -> AppDestination {
+        rawValue.flatMap(AppDestination.init(rawValue:)) ?? defaultDestination
+    }
+
+    static func normalizedRawValue(_ rawValue: String) -> String {
+        destination(for: rawValue).rawValue
+    }
+
     var titleKey: String {
         switch self {
         case .dashboard: "首页"

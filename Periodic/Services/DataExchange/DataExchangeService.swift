@@ -302,7 +302,8 @@ actor DataExchangeService {
                     ?? MenuBarPreferences.defaultDueHorizon.rawValue
             ),
             menuBarShowsForecasts: defaults.object(forKey: PreferenceKey.menuBarShowsForecasts) as? Bool ?? true,
-            exchangeRateBaseCurrency: AppPreferenceValues.exchangeRateBaseCurrency.rawValue
+            exchangeRateBaseCurrency: AppPreferenceValues.exchangeRateBaseCurrency.rawValue,
+            defaultDestination: AppPreferenceValues.defaultDestination.rawValue
         )
     }
 
@@ -319,6 +320,11 @@ actor DataExchangeService {
         set(
             settings.exchangeRateBaseCurrency,
             forKey: PreferenceKey.exchangeRateBaseCurrency,
+            defaults: defaults
+        )
+        set(
+            settings.defaultDestination,
+            forKey: PreferenceKey.defaultDestination,
             defaults: defaults
         )
     }

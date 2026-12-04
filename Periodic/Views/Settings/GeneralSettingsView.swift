@@ -4,6 +4,8 @@ import SwiftUI
 struct GeneralSettingsView: View {
     @Environment(AppServices.self) private var services
     @AppStorage(PreferenceKey.appearance) private var appearance = AppAppearance.system
+    @AppStorage(PreferenceKey.defaultDestination) private var defaultDestination =
+        AppDestination.defaultDestination.rawValue
     @AppStorage(PreferenceKey.language) private var language = AppLanguage.system
     @AppStorage(PreferenceKey.defaultCurrency) private var defaultCurrency = CurrencyCode.cny
     @AppStorage(PreferenceKey.selectedCurrencies) private var selectedCurrenciesRaw = ""
@@ -26,6 +28,16 @@ struct GeneralSettingsView: View {
                     }
                 }
                 .accessibilityIdentifier("appearance-picker")
+
+                Picker(AppLocalization.string("默认打开页面"), selection: $defaultDestination) {
+                    ForEach(AppDestination.allCases) { destination in
+                        Label(
+                            AppLocalization.string(destination.titleKey),
+                            systemImage: destination.symbolName
+                        )
+                        .tag(destination.rawValue)
+                    }
+                }
 
                 Picker(AppLocalization.string("默认时间轴范围"), selection: $defaultTimelineRange) {
                     ForEach(TimelineRange.allCases) { range in
@@ -99,6 +111,7 @@ struct GeneralSettingsView: View {
             defaultTimelineRange = TimelinePreferences.normalizedRangeRawValue(
                 defaultTimelineRange
             )
+            defaultDestination = AppDestination.normalizedRawValue(defaultDestination)
         }
         .onChange(of: language) {
             reconcileNotifications()

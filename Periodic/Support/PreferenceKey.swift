@@ -3,6 +3,7 @@ import Foundation
 enum PreferenceKey {
     static let appearance = "appearance"
     static let language = "language"
+    static let defaultDestination = "defaultDestination"
     static let defaultCurrency = "defaultCurrency"
     static let usesCurrencySymbols = "usesCurrencySymbols"
     static let menuBarEnabled = "menuBarEnabled"

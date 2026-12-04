@@ -165,9 +165,6 @@ struct MCPSettingsView: View {
                 .frame(width: geometry.size.width, height: geometry.size.height)
             }
             .frame(height: 28)
-            Text(AppLocalization.string("服务仅监听 127.0.0.1。所有本机 agent 共用一份访问凭据；完整模式只允许创建提案，正式写入仍需在 Periodic 中确认。"))
-                .font(.caption)
-                .foregroundStyle(.secondary)
         }
     }
 
@@ -207,9 +204,6 @@ struct MCPSettingsView: View {
                 }
                 .disabled(!services.mcpServer.isEnabled)
             }
-            Text(AppLocalization.string("token 初始有效 7 天；每次成功连接都会自动续期 7 天且 token 不变。连续 7 天未使用后，需要重新生成并更新 MCP 客户端配置。"))
-                .font(.caption)
-                .foregroundStyle(.secondary)
         }
     }
 

@@ -118,6 +118,14 @@ enum AppPreferenceValues {
             .flatMap(CurrencyCode.init(rawValue:)) ?? .cny
     }
 
+    static var defaultDestination: AppDestination { defaultDestination(in: .standard) }
+
+    static func defaultDestination(in defaults: UserDefaults) -> AppDestination {
+        AppDestination.destination(
+            for: defaults.string(forKey: PreferenceKey.defaultDestination)
+        )
+    }
+
     static var currencyDisplayStyle: CurrencyDisplayStyle {
         currencyDisplayStyle(in: .standard)
     }
