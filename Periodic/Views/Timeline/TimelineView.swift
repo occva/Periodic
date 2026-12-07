@@ -284,8 +284,14 @@ struct TimelineView: View {
                         Text(range.title).tag(range)
                     }
                 }
-                .pickerStyle(.segmented)
-                .frame(width: 270)
+                .labelsHidden()
+                .pickerStyle(.menu)
+                .fixedSize()
+            }
+
+            ToolbarItem(placement: .navigation) {
+                sortMenu
+                    .labelStyle(.iconOnly)
             }
         }
 
@@ -297,11 +303,6 @@ struct TimelineView: View {
             }
             .pickerStyle(.segmented)
             .fixedSize()
-
-            if presentation == .expiration {
-                sortMenu
-                    .labelStyle(.iconOnly)
-            }
 
             Menu {
                 Picker("服务类型", selection: $session.timelineCategory) {
