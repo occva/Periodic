@@ -35,7 +35,8 @@ struct SummaryMetricCard: View {
         }
         .frame(maxWidth: .infinity, minHeight: 92, alignment: .topLeading)
         .padding(14)
-        .glassEffect(.regular, in: .rect(cornerRadius: 14))
+        .contentShape(.rect(cornerRadius: 14))
+        .glassEffect(.regular.interactive(action != nil), in: .rect(cornerRadius: 14))
     }
 
     @ViewBuilder

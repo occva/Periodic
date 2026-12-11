@@ -17,6 +17,8 @@ struct TimelineView: View {
         TimelinePreferences.defaultUpcomingExpanded
 
     @State private var presentation = TimelinePresentation.expiration
+    @State private var expirationFeature = ExpirationTimelineFeature()
+    @State private var expirationAxisCache = ExpirationTimelineAxisCache()
     @State private var centerDate = Date()
     @State private var pendingHorizontalDayOffset = 0.0
     @State private var specialCollection: TimelineSpecialCollection?
@@ -35,6 +37,7 @@ struct TimelineView: View {
                         centerDate: centerDate,
                         range: session.timelineRange,
                         referenceDate: session.referenceDate,
+                        axisCache: expirationAxisCache,
                         onEdit: session.presentEditor(for:),
                         onDetails: session.presentDetails(for:),
                         onCenter: { centerTimeline(on: $0.date()) },
@@ -70,7 +73,7 @@ struct TimelineView: View {
 
     @ViewBuilder
     private var paymentTimelineContent: some View {
-        if paymentFeature.isLoading, !paymentFeature.hasLoaded {
+        if !paymentFeature.hasLoaded, paymentFeature.error == nil {
             ProgressView(AppLocalization.string("正在读取付款时间轴…"))
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if let error = paymentFeature.error, !paymentFeature.hasLoaded {
@@ -429,10 +432,10 @@ struct TimelineView: View {
     }
 
     private var sortedDatedItems: [SubscriptionListItem] {
-        timelineSortField.sorted(
-            session.datedItems,
-            direction: timelineSortDirection,
-            referenceDate: session.referenceDate
+        expirationFeature.items(
+            for: session,
+            field: timelineSortField,
+            direction: timelineSortDirection
         )
     }
 

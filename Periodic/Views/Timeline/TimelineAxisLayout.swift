@@ -42,8 +42,7 @@ struct TimelineAxisLayout {
     let majorTicks: [LocalDate]
     let range: TimelineRange
 
-    init(centerDate: Date, range: TimelineRange) {
-        let calendar = Calendar.current
+    init(centerDate: Date, range: TimelineRange, calendar: Calendar = .current) {
         let startDate: Date
         let endDate: Date
         let minorComponent: Calendar.Component
@@ -96,8 +95,8 @@ struct TimelineAxisLayout {
             majorValue = 1
         }
 
-        start = LocalDate(startDate)
-        end = LocalDate(endDate)
+        start = LocalDate(startDate, calendar: calendar)
+        end = LocalDate(endDate, calendar: calendar)
         self.range = range
         minorTicks = Self.makeTicks(
             from: startDate,
@@ -132,39 +131,35 @@ struct TimelineAxisLayout {
         return -Double(deltaX) * Double(visibleDayCount) / Double(viewportWidth)
     }
 
-    func majorLabel(for date: LocalDate) -> String {
+    func majorLabel(for date: LocalDate, locale: Locale = AppLocalization.activeLocale) -> String {
         switch range {
         case .oneMonth, .threeMonths, .sixMonths, .oneYear:
             if date == majorTicks.first || date.month == 1 {
                 return date.date().formatted(
-                    .dateTime.year().month(.abbreviated).locale(AppLocalization.activeLocale)
+                    .dateTime.year().month(.abbreviated).locale(locale)
                 )
             }
             return date.date().formatted(
-                .dateTime.month(.abbreviated).locale(AppLocalization.activeLocale)
+                .dateTime.month(.abbreviated).locale(locale)
             )
         case .threeYears, .fiveYears:
             return date.date().formatted(
-                .dateTime.year().locale(AppLocalization.activeLocale)
+                .dateTime.year().locale(locale)
             )
         }
     }
 
     func minorLabel(for date: LocalDate) -> String {
-        let parts = date.displayText.split(separator: "/")
-        guard parts.count == 3 else { return date.displayText }
         switch range {
         case .oneMonth, .threeMonths, .sixMonths, .oneYear:
-            return String(Int(parts[2]) ?? 1)
+            return String(date.day)
         case .threeYears, .fiveYears:
-            return String(Int(parts[1]) ?? 1)
+            return String(date.month)
         }
     }
 
     func todayLabel(for date: LocalDate) -> String {
-        let parts = date.displayText.split(separator: "/")
-        guard parts.count == 3 else { return date.displayText }
-        return String(Int(parts[2]) ?? 1)
+        String(date.day)
     }
 
     func majorLabelX(for date: LocalDate, width: CGFloat) -> CGFloat {
@@ -192,7 +187,7 @@ struct TimelineAxisLayout {
             date = calendar.date(byAdding: component, value: value, to: date) ?? start
         }
         while date <= end {
-            result.append(LocalDate(date))
+            result.append(LocalDate(date, calendar: calendar))
             guard let next = calendar.date(byAdding: component, value: value, to: date), next > date else {
                 break
             }

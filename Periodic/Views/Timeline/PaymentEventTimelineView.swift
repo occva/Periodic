@@ -34,10 +34,35 @@ struct PaymentEventTimelineView: View {
     let onDetails: (UUID) -> Void
 
     @State private var layout: PaymentEventTimelineLayout?
+    @State private var resolvedRequest: PaymentTimelineLayoutRequest?
+
+    init(
+        feature: PaymentActivityFeature,
+        subscriptionIDs: Set<UUID>,
+        referenceDate: LocalDate,
+        containerHeight: CGFloat,
+        onDetails: @escaping (UUID) -> Void
+    ) {
+        self.feature = feature
+        self.subscriptionIDs = subscriptionIDs
+        self.referenceDate = referenceDate
+        self.containerHeight = containerHeight
+        self.onDetails = onDetails
+        let cachedLayout = feature.cachedTimelineLayout(
+            subscriptionIDs: subscriptionIDs,
+            referenceDate: referenceDate
+        )
+        _layout = State(initialValue: cachedLayout)
+        _resolvedRequest = State(initialValue: cachedLayout == nil ? nil : PaymentTimelineLayoutRequest(
+            snapshotRevision: feature.snapshotRevision,
+            subscriptionIDs: subscriptionIDs,
+            referenceDate: referenceDate
+        ))
+    }
 
     var body: some View {
         Group {
-            if let layout {
+            if let layout = currentLayout {
                 if layout.events.isEmpty {
                     ContentUnavailableView(
                         AppLocalization.string("暂无付款时间线事件"),
@@ -51,6 +76,7 @@ struct PaymentEventTimelineView: View {
                         containerHeight: containerHeight,
                         onDetails: onDetails
                     )
+                    .id(layoutRequest)
                 }
             } else {
                 ProgressView(AppLocalization.string("正在生成付款时间轴…"))
@@ -58,14 +84,31 @@ struct PaymentEventTimelineView: View {
             }
         }
         .task(id: layoutRequest) {
-            layout = nil
-            let nextLayout = await feature.timelineLayout(
+            let request = layoutRequest
+            guard resolvedRequest != request else { return }
+            if let cachedLayout = feature.cachedTimelineLayout(
                 subscriptionIDs: subscriptionIDs,
                 referenceDate: referenceDate
-            )
-            guard !Task.isCancelled else { return }
+            ) {
+                layout = cachedLayout
+                resolvedRequest = request
+                return
+            }
+            guard let nextLayout = try? await feature.timelineLayout(
+                subscriptionIDs: subscriptionIDs,
+                referenceDate: referenceDate
+            ), !Task.isCancelled, request == layoutRequest else { return }
             layout = nextLayout
+            resolvedRequest = request
         }
+    }
+
+    private var currentLayout: PaymentEventTimelineLayout? {
+        if resolvedRequest == layoutRequest { return layout }
+        return feature.cachedTimelineLayout(
+            subscriptionIDs: subscriptionIDs,
+            referenceDate: referenceDate
+        )
     }
 
     private var layoutRequest: PaymentTimelineLayoutRequest {
@@ -85,6 +128,7 @@ private struct PaymentEventTimelineTrack: View {
 
     @State private var hoveredEventID: String?
     @State private var hoveredEventFrame: CGRect?
+    @State private var visibleDateIndices: Range<Int>?
 
     var body: some View {
         let geometry = PaymentTimelineTrackGeometry(containerHeight: containerHeight)
@@ -92,10 +136,28 @@ private struct PaymentEventTimelineTrack: View {
             layout.placementsByID[$0]?.event.date
         }
 
-        ScrollViewReader { proxy in
+        GeometryReader { viewport in
+            let horizontalPadding: CGFloat = 24
+            let initialOffset = layout.centeredScrollOffset(
+                for: referenceDate,
+                viewportWidth: viewport.size.width,
+                padding: horizontalPadding
+            )
+            let maximumOffset = max(1, layout.contentWidth + horizontalPadding * 2 - viewport.size.width)
+            let indices = visibleDateIndices ?? layout.visibleDateIndices(
+                contentOffset: initialOffset - horizontalPadding,
+                viewportWidth: viewport.size.width
+            )
+            let leadingWidth = layout.columnPosition(for: layout.dates[indices.lowerBound])
+            let trailingPosition = indices.upperBound < layout.dates.count
+                ? layout.columnPosition(for: layout.dates[indices.upperBound])
+                : layout.contentWidth
+
             ScrollView(.horizontal) {
-                LazyHStack(spacing: 0) {
-                    ForEach(layout.dates, id: \.dayNumber) { date in
+                HStack(spacing: 0) {
+                    Spacer(minLength: 0)
+                        .frame(width: leadingWidth)
+                    ForEach(layout.dates[indices], id: \.dayNumber) { date in
                         let columnWidth = layout.columnWidth(for: date)
                         let placements = layout.placementsByDate[date] ?? []
                         dayColumn(
@@ -109,17 +171,27 @@ private struct PaymentEventTimelineTrack: View {
                             height: geometry.containerHeight,
                             alignment: .topLeading
                         )
-                        .id(date.dayNumber)
                         .zIndex(date == hoveredDate ? 1_000 : 0)
                     }
+                    Spacer(minLength: 0)
+                        .frame(width: max(0, layout.contentWidth - trailingPosition))
                 }
-                .scrollTargetLayout()
-                .padding(.horizontal, 24)
+                .frame(width: layout.contentWidth, height: geometry.containerHeight, alignment: .leading)
+                .padding(.horizontal, horizontalPadding)
             }
             .scrollIndicators(.hidden)
             .contentMargins(.horizontal, 0, for: .scrollContent)
-            .task {
-                await centerToday(using: proxy)
+            .defaultScrollAnchor(
+                UnitPoint(x: initialOffset / maximumOffset, y: 0.5),
+                for: .initialOffset
+            )
+            .onScrollGeometryChange(for: Range<Int>.self) { scrollGeometry in
+                layout.visibleDateIndices(
+                    contentOffset: scrollGeometry.contentOffset.x - horizontalPadding,
+                    viewportWidth: scrollGeometry.containerSize.width
+                )
+            } action: { _, indices in
+                visibleDateIndices = indices
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -364,11 +436,6 @@ private struct PaymentEventTimelineTrack: View {
         return date.date().formatted(format.locale(AppLocalization.activeLocale))
     }
 
-    @MainActor
-    private func centerToday(using proxy: ScrollViewProxy) async {
-        await Task.yield()
-        proxy.scrollTo(referenceDate.dayNumber, anchor: .center)
-    }
 }
 
 private struct PaymentTimelineEventButton: View {

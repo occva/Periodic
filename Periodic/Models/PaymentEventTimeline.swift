@@ -133,7 +133,7 @@ struct PaymentEventTimelineLayout: Equatable, Sendable {
         referenceDate: LocalDate,
         futureMonths: Int = Self.defaultFutureMonths
     ) {
-        let earliestEvent = events.map(\.date).min()
+        let earliestEvent = events.lazy.map(\.date).min()
         let baseline = earliestEvent.map { min($0, referenceDate.addingDays(-30) ?? referenceDate) }
             ?? (referenceDate.addingDays(-30) ?? referenceDate)
         let resolvedStart = baseline.addingDays(-30) ?? baseline
@@ -148,15 +148,18 @@ struct PaymentEventTimelineLayout: Equatable, Sendable {
         self.events = resolvedEvents
         let placementsByDate = Self.makePlacements(events: resolvedEvents)
         self.placementsByDate = placementsByDate
-        placementsByID = Dictionary(
-            uniqueKeysWithValues: placementsByDate.values
-                .flatMap { $0 }
-                .map { ($0.id, $0) }
-        )
+        var placementsByID: [String: PaymentTimelinePlacement] = [:]
+        placementsByID.reserveCapacity(resolvedEvents.count)
+        for placements in placementsByDate.values {
+            for placement in placements {
+                placementsByID[placement.id] = placement
+            }
+        }
+        self.placementsByID = placementsByID
         columnWidths = Self.makeColumnWidths(
             start: resolvedStart,
             end: resolvedEnd,
-            eventDays: Array(Set(resolvedEvents.map(\.date.dayNumber))).sorted()
+            eventDays: placementsByDate.keys.map(\.dayNumber).sorted()
         )
         columnPositions = Self.makeColumnPositions(widths: columnWidths)
     }
@@ -177,6 +180,44 @@ struct PaymentEventTimelineLayout: Equatable, Sendable {
         return columnPositions[index]
     }
 
+    var contentWidth: CGFloat {
+        (columnPositions.last ?? 0) + (columnWidths.last ?? 0)
+    }
+
+    func centeredScrollOffset(for date: LocalDate, viewportWidth: CGFloat, padding: CGFloat) -> CGFloat {
+        let maximumOffset = max(0, contentWidth + padding * 2 - viewportWidth)
+        let centeredOffset = padding + columnPosition(for: date) + columnWidth(for: date) / 2
+            - viewportWidth / 2
+        return min(maximumOffset, max(0, centeredOffset))
+    }
+
+    /// Exact column positions keep rendering bounded by the viewport without truncating history.
+    func visibleDateIndices(
+        contentOffset: CGFloat,
+        viewportWidth: CGFloat,
+        overscan: CGFloat = 120
+    ) -> Range<Int> {
+        let lowerPosition = min(contentWidth, max(0, contentOffset - overscan))
+        let upperPosition = min(contentWidth, max(0, contentOffset + viewportWidth + overscan))
+        let lowerIndex = max(0, columnIndex(atOrAfter: lowerPosition) - 1)
+        let upperIndex = min(dates.count, columnIndex(atOrAfter: upperPosition) + 1)
+        return lowerIndex..<max(lowerIndex, upperIndex)
+    }
+
+    private func columnIndex(atOrAfter position: CGFloat) -> Int {
+        var lower = 0
+        var upper = columnPositions.count
+        while lower < upper {
+            let middle = lower + (upper - lower) / 2
+            if columnPositions[middle] < position {
+                lower = middle + 1
+            } else {
+                upper = middle
+            }
+        }
+        return lower
+    }
+
     func placements() -> [LocalDate: [PaymentTimelinePlacement]] {
         placementsByDate
     }
@@ -184,23 +225,24 @@ struct PaymentEventTimelineLayout: Equatable, Sendable {
     private static func makePlacements(
         events: [PaymentTimelineEvent]
     ) -> [LocalDate: [PaymentTimelinePlacement]] {
-        let eventsByDate = Dictionary(grouping: events, by: \.date)
-        var placements: [PaymentTimelinePlacement] = []
-        placements.reserveCapacity(events.count)
-
-        for (dateIndex, date) in eventsByDate.keys.sorted().enumerated() {
-            let side: PaymentTimelineSide = dateIndex.isMultiple(of: 2)
-                ? .above
-                : .below
-            for (level, event) in eventsByDate[date, default: []].enumerated() {
-                placements.append(PaymentTimelinePlacement(
-                    event: event,
-                    level: level,
-                    side: side
-                ))
+        var placementsByDate: [LocalDate: [PaymentTimelinePlacement]] = [:]
+        var previousDate: LocalDate?
+        var side = PaymentTimelineSide.below
+        var level = 0
+        for event in events {
+            if event.date != previousDate {
+                side = side == .above ? .below : .above
+                previousDate = event.date
+                level = 0
             }
+            placementsByDate[event.date, default: []].append(PaymentTimelinePlacement(
+                event: event,
+                level: level,
+                side: side
+            ))
+            level += 1
         }
-        return Dictionary(grouping: placements, by: { $0.event.date })
+        return placementsByDate
     }
 
     private static func makeColumnWidths(

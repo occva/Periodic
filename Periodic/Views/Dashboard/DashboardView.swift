@@ -30,7 +30,7 @@ struct DashboardView: View {
     }
 
     private var dashboardContent: some View {
-        GlassEffectContainer(spacing: 16) {
+        GlassEffectContainer(spacing: 0) {
             VStack(alignment: .leading, spacing: 20) {
                 overviewSection
                 Grid(horizontalSpacing: 16, verticalSpacing: 16) {

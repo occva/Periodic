@@ -17,6 +17,9 @@ struct WorkspaceFeatureCacheTests {
             referenceDate: .today,
             count: 8
         )
+        let subscriptionIDs = Set(subscriptions.map(\.id))
+        _ = try await feature.timelineLayout(subscriptionIDs: subscriptionIDs, referenceDate: .today)
+        #expect(feature.cachedTimelineLayout(subscriptionIDs: subscriptionIDs, referenceDate: .today)?.events.isEmpty == true)
         let history = DevelopmentSubscriptionDataset.makeHistory(
             for: subscriptions,
             referenceDate: .today
@@ -34,6 +37,16 @@ struct WorkspaceFeatureCacheTests {
 
         await feature.load(using: services, force: true)
         #expect(feature.snapshot.items.count == history.payments.count)
+        #expect(feature.cachedTimelineLayout(subscriptionIDs: subscriptionIDs, referenceDate: .today) == nil)
+        let timeline = try await feature.timelineLayout(subscriptionIDs: subscriptionIDs, referenceDate: .today)
+        #expect(Set(timeline.events.filter { $0.kind == .actual }.map(\.id))
+            == Set(history.payments.map { "actual-\($0.id.uuidString)" }))
+        #expect(feature.cachedTimelineLayout(subscriptionIDs: subscriptionIDs, referenceDate: .today) == timeline)
+        let filteredIDs = Set(subscriptions.prefix(1).map(\.id))
+        #expect(feature.cachedTimelineLayout(subscriptionIDs: filteredIDs, referenceDate: .today) == nil)
+        let filtered = try await feature.timelineLayout(subscriptionIDs: filteredIDs, referenceDate: .today)
+        #expect(filtered.events == timeline.events.filter { filteredIDs.contains($0.subscriptionID) })
+        #expect(feature.cachedTimelineLayout(subscriptionIDs: subscriptionIDs, referenceDate: .today) == timeline)
 
         let reportYear = LocalDate.today.year
         let currencies = feature.snapshot.reportCurrencies(year: reportYear).union([.cny])
@@ -62,11 +75,32 @@ struct WorkspaceFeatureCacheTests {
         await feature.load(using: services, referenceDate: firstDate)
         let firstRevision = feature.snapshotRevision
         #expect(feature.snapshot.referenceDate == firstDate)
+        _ = try await feature.timelineLayout(subscriptionIDs: [], referenceDate: firstDate)
+        #expect(feature.cachedTimelineLayout(subscriptionIDs: [], referenceDate: firstDate) != nil)
+        #expect(feature.cachedTimelineLayout(subscriptionIDs: [], referenceDate: secondDate) == nil)
 
         await feature.load(using: services, referenceDate: secondDate)
 
         #expect(feature.snapshot.referenceDate == secondDate)
         #expect(feature.snapshotRevision == firstRevision + 1)
+        #expect(feature.cachedTimelineLayout(subscriptionIDs: [], referenceDate: firstDate) == nil)
+    }
+
+    @Test func cancelledPaymentTimelineRequestDoesNotPublishCache() async throws {
+        let feature = PaymentActivityFeature()
+        let referenceDate = try LocalDate(iso8601Text: "2026-11-27")
+        let task = Task { @MainActor in
+            try await feature.timelineLayout(subscriptionIDs: [], referenceDate: referenceDate)
+        }
+        task.cancel()
+        do {
+            _ = try await task.value
+            Issue.record("Cancelled timeline request returned a layout")
+        } catch is CancellationError {
+        } catch {
+            Issue.record(error)
+        }
+        #expect(feature.cachedTimelineLayout(subscriptionIDs: [], referenceDate: referenceDate) == nil)
     }
 
     @Test func dashboardExchangeRateCacheInvalidatesWhenReferenceDateChanges() async throws {

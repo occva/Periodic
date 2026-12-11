@@ -15,8 +15,8 @@ final class PaymentActivityFeature {
     private var reportCache: [ReportCacheKey: PaymentReportSnapshot] = [:]
     private var reportCacheOrder: [ReportCacheKey] = []
     private var reportExchangeRateQuote: ExchangeRateQuote?
-    private var timelineCache: [TimelineCacheKey: PaymentEventTimelineLayout] = [:]
-    private var timelineCacheOrder: [TimelineCacheKey] = []
+    @ObservationIgnored private var timelineCache: [TimelineCacheKey: PaymentEventTimelineLayout] = [:]
+    @ObservationIgnored private var timelineCacheOrder: [TimelineCacheKey] = []
     @ObservationIgnored private var loadTask: Task<Void, Never>?
 
     func loadRequest(
@@ -126,10 +126,22 @@ final class PaymentActivityFeature {
         }.value
     }
 
+    func cachedTimelineLayout(
+        subscriptionIDs: Set<UUID>,
+        referenceDate: LocalDate
+    ) -> PaymentEventTimelineLayout? {
+        timelineCache[TimelineCacheKey(
+            snapshotRevision: snapshotRevision,
+            subscriptionIDs: subscriptionIDs,
+            referenceDate: referenceDate
+        )]
+    }
+
     func timelineLayout(
         subscriptionIDs: Set<UUID>,
         referenceDate: LocalDate
-    ) async -> PaymentEventTimelineLayout {
+    ) async throws -> PaymentEventTimelineLayout {
+        try Task.checkCancellation()
         let revision = snapshotRevision
         let key = TimelineCacheKey(
             snapshotRevision: revision,
@@ -141,21 +153,31 @@ final class PaymentActivityFeature {
         }
 
         let snapshot = snapshot
-        let layout = await Task.detached(priority: .userInitiated) {
+        let task = Task.detached(priority: .userInitiated) {
+            try Task.checkCancellation()
             let projectedThrough = referenceDate.addingMonths(
                 PaymentEventTimelineLayout.defaultFutureMonths
             ) ?? referenceDate
-            return PaymentEventTimelineLayout(
-                events: snapshot.timelineEvents(
-                    subscriptionIDs: subscriptionIDs,
-                    projectedThrough: projectedThrough
-                ),
+            let events = snapshot.timelineEvents(
+                subscriptionIDs: subscriptionIDs,
+                projectedThrough: projectedThrough
+            )
+            try Task.checkCancellation()
+            let layout = PaymentEventTimelineLayout(
+                events: events,
                 referenceDate: referenceDate
             )
-        }.value
-        guard !Task.isCancelled else { return layout }
+            try Task.checkCancellation()
+            return layout
+        }
+        let layout = try await withTaskCancellationHandler {
+            try await task.value
+        } onCancel: {
+            task.cancel()
+        }
+        try Task.checkCancellation()
         guard revision == snapshotRevision else {
-            return await timelineLayout(
+            return try await timelineLayout(
                 subscriptionIDs: subscriptionIDs,
                 referenceDate: referenceDate
             )

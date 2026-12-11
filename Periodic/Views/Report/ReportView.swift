@@ -221,36 +221,38 @@ struct ReportView: View {
     }
 
     private var statusStrip: some View {
-        HStack(spacing: 12) {
-            ReportMetric(
-                title: "当前有效",
-                value: String(session.analytics.effectiveRecurringCount + session.analytics.effectiveLifetimeCount),
-                detail: AppLocalization.format(
-                    "周期 %d · 终生 %d",
-                    session.analytics.effectiveRecurringCount,
-                    session.analytics.effectiveLifetimeCount
-                ),
-                symbol: "checkmark.circle"
-            )
-            ReportMetric(
-                title: "已过期",
-                value: String(session.analytics.expiredCount),
-                detail: "按今天计算",
-                symbol: "exclamationmark.circle"
-            )
-            ReportMetric(
-                title: "待续费",
-                value: String(session.automaticRenewalDueItems.count),
-                detail: "已到确认日期",
-                symbol: "arrow.clockwise.circle"
-            )
-            ReportMetric(
-                title: "付款记录",
-                value: String(report.items.count),
-                detail: displayedYear.map { AppLocalization.format("%d 年", $0) }
-                    ?? AppLocalization.string("全部历史"),
-                symbol: "creditcard"
-            )
+        GlassEffectContainer(spacing: 0) {
+            HStack(spacing: 12) {
+                ReportMetric(
+                    title: "当前有效",
+                    value: String(session.analytics.effectiveRecurringCount + session.analytics.effectiveLifetimeCount),
+                    detail: AppLocalization.format(
+                        "周期 %d · 终生 %d",
+                        session.analytics.effectiveRecurringCount,
+                        session.analytics.effectiveLifetimeCount
+                    ),
+                    symbol: "checkmark.circle"
+                )
+                ReportMetric(
+                    title: "已过期",
+                    value: String(session.analytics.expiredCount),
+                    detail: "按今天计算",
+                    symbol: "exclamationmark.circle"
+                )
+                ReportMetric(
+                    title: "待续费",
+                    value: String(session.automaticRenewalDueItems.count),
+                    detail: "已到确认日期",
+                    symbol: "arrow.clockwise.circle"
+                )
+                ReportMetric(
+                    title: "付款记录",
+                    value: String(report.items.count),
+                    detail: displayedYear.map { AppLocalization.format("%d 年", $0) }
+                        ?? AppLocalization.string("全部历史"),
+                    symbol: "creditcard"
+                )
+            }
         }
     }
 

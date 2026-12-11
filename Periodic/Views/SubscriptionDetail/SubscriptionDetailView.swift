@@ -276,10 +276,13 @@ struct SubscriptionDetailView: View {
     }
 
     private var detailOverview: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            SubscriptionDetailSummaryView(analytics: detailAnalytics)
-            SubscriptionCurrentPeriodProgressView(analytics: detailAnalytics)
-            SubscriptionPaymentTrendView(analytics: detailAnalytics)
+        let analytics = detailAnalytics
+        return GlassEffectContainer(spacing: 0) {
+            VStack(alignment: .leading, spacing: 16) {
+                SubscriptionDetailSummaryView(analytics: analytics)
+                SubscriptionCurrentPeriodProgressView(analytics: analytics)
+                SubscriptionPaymentTrendView(analytics: analytics)
+            }
         }
     }
 

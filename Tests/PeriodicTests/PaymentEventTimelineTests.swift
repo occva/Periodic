@@ -146,6 +146,63 @@ struct PaymentEventTimelineTests {
         #expect(Set(placements.values.flatMap { $0 }.map(\.event.id)) == Set(events.map(\.id)))
     }
 
+    @Test func viewportColumnsPreserveOldHistoryAndIncludeExpandedEventColumns() throws {
+        let referenceDate = try LocalDate(iso8601Text: "2026-11-27")
+        let farPast = try LocalDate(iso8601Text: "2006-01-01")
+        let tomorrow = try #require(referenceDate.addingDays(1))
+        let layout = PaymentEventTimelineLayout(
+            events: [
+                event(id: "past", date: farPast),
+                event(id: "today", date: referenceDate),
+                event(id: "tomorrow", date: tomorrow),
+            ],
+            referenceDate: referenceDate
+        )
+        let viewportWidth: CGFloat = 600
+        let offset = layout.centeredScrollOffset(
+            for: referenceDate,
+            viewportWidth: viewportWidth,
+            padding: 24
+        )
+        let indices = layout.visibleDateIndices(contentOffset: offset - 24, viewportWidth: viewportWidth)
+        let visibleDates = layout.dates[indices]
+        #expect(visibleDates.contains(referenceDate))
+        #expect(visibleDates.contains(tomorrow))
+        #expect(!visibleDates.contains(farPast))
+        #expect(indices.count <= Int((viewportWidth + 240) / PaymentEventTimelineLayout.dayWidth) + 2)
+        #expect(layout.placementsByDate[farPast]?.first?.id == "past")
+        #expect(abs(offset + viewportWidth / 2 - 24
+            - layout.columnPosition(for: referenceDate) - layout.columnWidth(for: referenceDate) / 2) < 0.001)
+
+        let historyIndices = layout.visibleDateIndices(
+            contentOffset: layout.columnPosition(for: farPast),
+            viewportWidth: viewportWidth
+        )
+        #expect(layout.dates[historyIndices].contains(farPast))
+        let expandedColumnOffset = layout.columnPosition(for: referenceDate) + 35
+        let expandedIndices = layout.visibleDateIndices(
+            contentOffset: expandedColumnOffset,
+            viewportWidth: 1,
+            overscan: 0
+        )
+        #expect(layout.dates[expandedIndices].contains(referenceDate))
+    }
+
+    @Test func viewportColumnsClampOverscrollAndKeepBothTimelineEdgesReachable() throws {
+        let referenceDate = try LocalDate(iso8601Text: "2026-11-27")
+        let layout = PaymentEventTimelineLayout(events: [], referenceDate: referenceDate)
+        let leading = layout.visibleDateIndices(contentOffset: -1_000, viewportWidth: 100)
+        let trailing = layout.visibleDateIndices(contentOffset: layout.contentWidth + 1_000, viewportWidth: 100)
+        #expect(leading.lowerBound == 0)
+        #expect(layout.dates[leading].first == layout.start)
+        #expect(trailing.upperBound == layout.dates.count)
+        #expect(layout.dates[trailing].last == layout.end)
+        #expect(layout.contentWidth == CGFloat(layout.dayCount) * PaymentEventTimelineLayout.dayWidth)
+        #expect(layout.centeredScrollOffset(for: layout.start, viewportWidth: 100, padding: 24) == 0)
+        #expect(layout.centeredScrollOffset(for: layout.end, viewportWidth: 100, padding: 24)
+            == layout.contentWidth + 48 - 100)
+    }
+
     @Test func snapshotProjectionFiltersSubscriptionsAndKeepsActualSeparateFromProjected() throws {
         let includedID = UUID()
         let excludedID = UUID()

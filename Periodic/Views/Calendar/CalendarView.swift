@@ -1,3 +1,4 @@
+import Observation
 import SwiftUI
 
 struct CalendarView: View {
@@ -93,31 +94,18 @@ struct CalendarView: View {
     }
 
     private var monthContent: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(alignment: .top, spacing: 16) {
-                VStack(spacing: 16) {
-                    monthGrid
-                        .fixedSize(horizontal: false, vertical: true)
-                    selectedDayCard
-                }
-                .frame(minWidth: 590, alignment: .top)
-                .fixedSize(horizontal: false, vertical: true)
-                monthPaymentsCard
-                    .frame(width: 330, alignment: .top)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            .frame(maxWidth: .infinity, alignment: .top)
+        CalendarMonthLayout {
             VStack(spacing: 16) {
                 monthGrid
-                    .fixedSize(horizontal: false, vertical: true)
                 selectedDayCard
-                monthPaymentsCard
             }
+            monthPaymentsCard
         }
     }
 
     private var monthGrid: some View {
-        VStack(spacing: 0) {
+        let dates = visibleMonth.gridDates()
+        return VStack(spacing: 0) {
             Grid(horizontalSpacing: 4, verticalSpacing: 4) {
                 GridRow {
                     ForEach(weekdaySymbols, id: \.self) { symbol in
@@ -131,7 +119,7 @@ struct CalendarView: View {
                 ForEach(0..<6, id: \.self) { row in
                     GridRow {
                         ForEach(0..<7, id: \.self) { column in
-                            dayCell(monthDates[row * 7 + column])
+                            dayCell(dates[row * 7 + column])
                         }
                     }
                 }
@@ -302,20 +290,23 @@ struct CalendarView: View {
     }
 
     private var yearContent: some View {
-        LazyVGrid(
-            columns: [GridItem(.adaptive(minimum: 230), spacing: 14, alignment: .top)],
-            spacing: 14
-        ) {
-            ForEach(1...12, id: \.self) { month in
-                let calendarMonth = CalendarMonth(year: visibleMonth.year, month: month)
-                YearMonthCard(
-                    month: calendarMonth,
-                    paymentsByDay: paymentsByDay,
-                    forecastsByDay: forecastsByDay,
-                    currencyDisplayStyle: currencyDisplayStyle,
-                    onOpenMonth: { openMonth(calendarMonth) },
-                    onSelectDate: { openDate($0) }
-                )
+        GlassEffectContainer(spacing: 0) {
+            LazyVGrid(
+                columns: [GridItem(.adaptive(minimum: 230), spacing: 14, alignment: .top)],
+                spacing: 14
+            ) {
+                ForEach(1...12, id: \.self) { month in
+                    let calendarMonth = CalendarMonth(year: visibleMonth.year, month: month)
+                    YearMonthCard(
+                        month: calendarMonth,
+                        paymentsByDay: paymentsByDay,
+                        forecastsByDay: forecastsByDay,
+                        monthPayments: feature.snapshot.items(in: calendarMonth),
+                        currencyDisplayStyle: currencyDisplayStyle,
+                        onOpenMonth: { openMonth(calendarMonth) },
+                        onSelectDate: { openDate($0) }
+                    )
+                }
             }
         }
     }
@@ -341,8 +332,6 @@ struct CalendarView: View {
                 .help("刷新付款日历")
         }
     }
-
-    private var monthDates: [LocalDate] { visibleMonth.gridDates() }
 
     private var paymentsByDay: [LocalDate: [PaymentActivityItem]] {
         feature.snapshot.itemsByDate
@@ -665,22 +654,16 @@ private struct YearMonthCard: View {
     let month: CalendarMonth
     let paymentsByDay: [LocalDate: [PaymentActivityItem]]
     let forecastsByDay: [LocalDate: [RenewalForecastItem]]
+    let monthPayments: [PaymentActivityItem]
     let currencyDisplayStyle: CurrencyDisplayStyle
     let onOpenMonth: @MainActor () -> Void
     let onSelectDate: @MainActor (LocalDate) -> Void
-    @State private var hoveredDate: LocalDate?
+    @State private var hover = CalendarDayHoverState()
 
-
-    private var dates: [LocalDate] { month.gridDates() }
-    private var monthPayments: [PaymentActivityItem] {
-        dates.flatMap { date -> [PaymentActivityItem] in
-            guard date.year == month.year, date.month == month.month else { return [] }
-            return paymentsByDay[date] ?? []
-        }
-    }
 
     var body: some View {
-        ZStack {
+        let dates = month.gridDates()
+        return ZStack {
             Button(action: onOpenMonth) {
                 Color.clear
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -703,12 +686,14 @@ private struct YearMonthCard: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
-                LazyVGrid(
-                    columns: Array(repeating: GridItem(.flexible(), spacing: 3), count: 7),
-                    spacing: 4
-                ) {
-                    ForEach(dates, id: \.dayNumber) { date in
-                        dayDot(date)
+                Grid(horizontalSpacing: 3, verticalSpacing: 4) {
+                    ForEach(0..<6, id: \.self) { row in
+                        GridRow {
+                            ForEach(0..<7, id: \.self) { column in
+                                dayDot(dates[row * 7 + column])
+                                    .frame(maxWidth: .infinity)
+                            }
+                        }
                     }
                 }
                 Group {
@@ -736,7 +721,7 @@ private struct YearMonthCard: View {
         .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 16))
         .contentShape(.rect(cornerRadius: 16))
         .overlay(alignment: .topTrailing) {
-            if let hoveredDate {
+            YearMonthHoverOverlay(hover: hover) { hoveredDate in
                 Text(dayHoverText(
                     hoveredDate,
                     payments: paymentsByDay[hoveredDate] ?? [],
@@ -752,7 +737,8 @@ private struct YearMonthCard: View {
                 .allowsHitTesting(false)
             }
         }
-        .onDisappear { hoveredDate = nil }
+        .onChange(of: month) { _, _ in hover.date = nil }
+        .onDisappear { hover.date = nil }
     }
     @ViewBuilder
     private func dayDot(_ date: LocalDate) -> some View {
@@ -766,12 +752,11 @@ private struct YearMonthCard: View {
                 dotCircle(paymentCount: payments.count, forecastCount: forecastCount)
             }
             .buttonStyle(.plain)
-            .onContinuousHover { phase in
-                switch phase {
-                case .active:
-                    hoveredDate = date
-                case .ended:
-                    if hoveredDate == date { hoveredDate = nil }
+            .onHover { isHovering in
+                if isHovering {
+                    hover.date = date
+                } else if hover.date == date {
+                    hover.date = nil
                 }
             }
             .accessibilityLabel(dayHoverText(
@@ -837,6 +822,24 @@ private struct YearMonthCard: View {
         )
     }
 }
+
+@MainActor
+@Observable
+private final class CalendarDayHoverState {
+    var date: LocalDate?
+}
+
+private struct YearMonthHoverOverlay<Content: View>: View {
+    let hover: CalendarDayHoverState
+    @ViewBuilder let content: (LocalDate) -> Content
+
+    var body: some View {
+        if let date = hover.date {
+            content(date)
+        }
+    }
+}
+
 
 #Preview {
     NavigationStack {

@@ -233,6 +233,58 @@ struct WindowSessionTests {
         #expect(session.filteredItems.count == inputs.count)
     }
 
+    @Test func expirationTimelineCacheInvalidatesForFiltersAndSorting() async throws {
+        let services = AppServices(inMemory: true)
+        let store = try #require(services.subscriptionStore)
+        let today = LocalDate.today
+        let later = try #require(today.addingDays(2))
+        try await store.create([
+            makeInput(name: "Alpha", state: .active, expiry: today),
+            makeInput(name: "Beta", state: .inactive, expiry: later),
+            makeInput(name: "Undated", state: .active, expiry: nil),
+            makeInput(name: "Lifetime", state: .active, billingKind: .lifetime, expiry: nil),
+        ])
+        let session = WindowSession(referenceDate: today)
+        await session.reload(using: services)
+        let feature = ExpirationTimelineFeature()
+
+        #expect(feature.items(for: session, field: .expiry, direction: .ascending).map(\.name) == ["Alpha", "Beta"])
+        #expect(feature.items(for: session, field: .expiry, direction: .descending).map(\.name) == ["Beta", "Alpha"])
+        session.searchText = "Alpha"
+        #expect(feature.items(for: session, field: .expiry, direction: .ascending).map(\.name) == ["Alpha"])
+        session.searchText = ""
+        session.timelineManagementState = .inactive
+        #expect(feature.items(for: session, field: .expiry, direction: .ascending).map(\.name) == ["Beta"])
+        session.timelineManagementState = nil
+        session.timelineCategory = .media
+        #expect(feature.items(for: session, field: .expiry, direction: .ascending).isEmpty)
+        session.timelineCategory = nil
+        session.timelineBillingKind = .lifetime
+        #expect(feature.items(for: session, field: .expiry, direction: .ascending).isEmpty)
+        session.timelineBillingKind = .recurring
+        #expect(feature.items(for: session, field: .name, direction: .descending).map(\.name) == ["Beta", "Alpha"])
+    }
+
+    @Test func expirationTimelineCacheRefreshesChangedRecordsWithTheSameIdentity() async throws {
+        let services = AppServices(inMemory: true)
+        let store = try #require(services.subscriptionStore)
+        let input = makeInput(name: "Alpha", state: .active, expiry: .today)
+        _ = try await store.create(input)
+        let session = WindowSession()
+        await session.reload(using: services)
+        let feature = ExpirationTimelineFeature()
+        #expect(feature.items(for: session, field: .expiry, direction: .ascending).first?.managementState == .active)
+
+        try await store.setManagementState(.inactive, for: [
+            SubscriptionMutationTarget(id: input.id, expectedRevision: 1),
+        ])
+        await session.reload(using: services)
+
+        let items = feature.items(for: session, field: .expiry, direction: .ascending)
+        #expect(items.first?.id == input.id)
+        #expect(items.first?.managementState == .inactive)
+    }
+
     private func makeInput(
         name: String,
         state: ManagementState,
