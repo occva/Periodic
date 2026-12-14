@@ -70,7 +70,11 @@ struct MenuBarSnapshotTests {
         )
         let total = quote.monthlyTotal(forecasts: forecasts)
 
+        let breakdown = quote.monthlyBreakdown(forecasts: forecasts)
         #expect(total == 441)
+        #expect(breakdown?.total == total)
+        #expect(breakdown?.share(for: .cny) == Decimal(141) / 441)
+        #expect(breakdown?.share(for: .usd) == Decimal(300) / 441)
         #expect(forecasts.map(\.currency) == [.cny, .usd])
     }
 
@@ -83,10 +87,53 @@ struct MenuBarSnapshotTests {
             source: .frankfurter
         )
         let forecasts = [
+            CurrencyForecast(currency: .cny, monthly: 10, annual: 120, itemCount: 1),
             CurrencyForecast(currency: .usd, monthly: 10, annual: 120, itemCount: 1),
         ]
 
         #expect(quote.monthlyTotal(forecasts: forecasts) == nil)
+        #expect(quote.monthlyBreakdown(forecasts: forecasts) == nil)
+    }
+
+    @Test func monthlySharesKeepTinyAmountsAndDistinguishZeroFromUndefined() throws {
+        let quote = ExchangeRateQuote(
+            baseCurrency: .cny,
+            date: "2026-09-23",
+            ratesPerBaseUnit: [.cny: 1, .jpy: 20, .usd: Decimal(1) / 8],
+            isStale: true,
+            source: .frankfurter
+        )
+        let free = CurrencyForecast(currency: .cny, monthly: 0, annual: 0, itemCount: 1)
+        let yen = CurrencyForecast(currency: .jpy, monthly: 1, annual: 12, itemCount: 1)
+        let dollars = CurrencyForecast(currency: .usd, monthly: 100, annual: 1_200, itemCount: 1)
+        let mixed = try #require(quote.monthlyBreakdown(forecasts: [free, yen, dollars]))
+        #expect(mixed.share(for: .jpy) == Decimal(1) / 16_001)
+        #expect(mixed.share(for: .cny) == 0)
+        #expect(quote.monthlyBreakdown(forecasts: [yen])?.share(for: .jpy) == 1)
+
+        let zero = try #require(quote.monthlyBreakdown(forecasts: [free]))
+        #expect(zero.total == 0)
+        #expect(zero.share(for: .cny) == nil)
+    }
+
+    @Test func forecastBarPreservesSmallSegmentsAndRedistributesOnlyTheRemainingWidth() {
+        let scale = ForecastBarScale(width: 100, fractions: [0.62, 0.06, 0, 0.01, 0.31])
+        #expect(scale.width(for: 0) == 0)
+        #expect(scale.width(for: 0.01) == 6)
+        #expect(scale.width(for: 0.06) == 6)
+        #expect(abs(scale.width(for: 0.62) - CGFloat(176) / 3) < 0.0001)
+        #expect(abs(scale.width(for: 0.31) - CGFloat(88) / 3) < 0.0001)
+    }
+
+    @Test func forecastBarKeepsNaturalWidthsAndFitsCrowdedBars() {
+        let natural = ForecastBarScale(width: 292, fractions: [0.25, 0.75])
+        #expect(natural.width(for: 0.25) == 73)
+        #expect(natural.width(for: 0.75) == 219)
+
+        let narrow = ForecastBarScale(width: 10, fractions: [0.001, 0, 0.999])
+        #expect(narrow.width(for: 0.001) == 5)
+        #expect(narrow.width(for: 0) == 0)
+        #expect(abs(narrow.width(for: 0.999) - 5) < 0.0001)
     }
 
     @MainActor

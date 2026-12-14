@@ -3,7 +3,6 @@ import SwiftUI
 struct MenuBarSubscriptionView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openWindow) private var openWindow
-    @Environment(\.currencyDisplayStyle) private var currencyDisplayStyle
     @AppStorage(PreferenceKey.menuBarDueHorizon) private var dueHorizonRaw =
         MenuBarPreferences.defaultDueHorizon.rawValue
     @AppStorage(PreferenceKey.menuBarShowsForecasts) private var showsForecasts = true
@@ -86,7 +85,12 @@ struct MenuBarSubscriptionView: View {
                 upcomingSection
                 if !snapshot.currencyForecasts.isEmpty {
                     if showsForecasts {
-                        forecastSection(snapshot)
+                        MenuBarForecastSection(
+                            forecasts: snapshot.currencyForecasts,
+                            quote: feature.exchangeRateQuote,
+                            isLoading: feature.isLoading,
+                            exchangeRateError: feature.exchangeRateError
+                        )
                     } else {
                         hiddenForecastSection
                     }
@@ -198,26 +202,6 @@ struct MenuBarSubscriptionView: View {
         .accessibilityHint("打开订阅详情")
     }
 
-    private func forecastSection(_ snapshot: MenuBarSubscriptionSnapshot) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("月均")
-                .font(.headline)
-
-            ForEach(snapshot.currencyForecasts) { forecast in
-                HStack(alignment: .firstTextBaseline) {
-                    Text(currencyDisplayStyle.label(for: forecast.currency))
-                        .font(.caption.weight(.medium))
-                    Spacer()
-                    Text(Money.displayNumber(forecast.monthly, currency: forecast.currency))
-                        .font(.subheadline.weight(.medium).monospacedDigit())
-                }
-                .accessibilityElement(children: .combine)
-            }
-
-            exchangeRateSummary(snapshot)
-        }
-    }
-
     private var hiddenForecastSection: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("月均")
@@ -227,29 +211,6 @@ struct MenuBarSubscriptionView: View {
                 .foregroundStyle(.secondary)
         }
         .accessibilityElement(children: .combine)
-    }
-
-    @ViewBuilder
-    private func exchangeRateSummary(_ snapshot: MenuBarSubscriptionSnapshot) -> some View {
-        if let quote = feature.exchangeRateQuote,
-           let total = quote.monthlyTotal(forecasts: snapshot.currencyForecasts) {
-            Text(
-                String(
-                    format: AppLocalization.string("本月花费约 %@"),
-                    Money.display(
-                        total,
-                        currency: quote.baseCurrency,
-                        style: currencyDisplayStyle
-                    )
-                )
-            )
-            .help(quote.disclosure)
-        } else if feature.isLoading {
-            Text("正在更新汇率…")
-        } else if feature.exchangeRateError != nil {
-            Text("汇率暂不可用")
-                .help(feature.exchangeRateError?.message ?? "")
-        }
     }
 
     private var emptyState: some View {

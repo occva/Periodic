@@ -67,6 +67,7 @@
 "周期费用" = "Recurring Cost";
 "%lld 个有效订阅" = "%lld Active Subscriptions";
 "月均" = "Monthly Average";
+"%@ · 月均 %@ · 占比 %@" = "%@ · Monthly average %@ · Share %@";
 "约 %@ / 月" = "About %@ / mo";
 "本月花费约 %@" = "About %@ this month";
 "缓存汇率" = "Cached rates";
