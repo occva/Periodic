@@ -81,7 +81,7 @@ struct SubscriptionReminderCenterView: View {
             Button(AppLocalization.string("自定义续费…")) { renewalEditorPreview = preview }
             Button(AppLocalization.string("取消"), role: .cancel) {}
         } message: { preview in
-            Text(currentTermsDescription(preview))
+            Text(preview.currentTermsDescription(style: currencyDisplayStyle))
         }
         .confirmationDialog(
             "确认本期未续费？",
@@ -159,7 +159,7 @@ struct SubscriptionReminderCenterView: View {
     private var emptyTitle: String {
         switch scope {
         case .all: AppLocalization.string("暂无提醒")
-        case .today: AppLocalization.string("今日没有到期提醒")
+        case .today: AppLocalization.string("今天没有到期的订阅")
         case .pendingRenewal: AppLocalization.string("暂无待续费项目")
         }
     }
@@ -169,7 +169,7 @@ struct SubscriptionReminderCenterView: View {
         case .all:
             AppLocalization.string("临近到期与待续费项目会显示在这里。")
         case .today:
-            AppLocalization.string("今天到期且已启用提醒的项目会显示在这里。")
+            AppLocalization.string("今天到期的启用中订阅都会显示在这里，包括已关闭提醒的订阅。")
         case .pendingRenewal:
             AppLocalization.string("到期后需要处理的自动续费会显示在这里。")
         }
@@ -200,7 +200,10 @@ struct SubscriptionReminderCenterView: View {
             .help(item.name)
 
             VStack(alignment: .trailing, spacing: 3) {
-                Text(item.paymentSummary(style: currencyDisplayStyle))
+                Text(item.paymentSummary(
+                    style: currencyDisplayStyle,
+                    amount: allowsConfirmation ? item.sharing?.defaultPaymentMoney(myMoney: item.money) : nil
+                ))
                     .monospacedDigit()
                 Text(item.expiryDate)
                     .font(.caption)
@@ -261,31 +264,10 @@ struct SubscriptionReminderCenterView: View {
         return preview
     }
 
-    private func cycleTitle(_ months: Int) -> String {
-        BillingCycle(rawValue: months)?.title ?? AppLocalization.string("自定义")
-    }
-
-    private func currentTermsDescription(_ preview: SubscriptionRenewalPreview) -> String {
-        AppLocalization.format(
-            "当前方案为 %@，%@。",
-            cycleTitle(preview.cycleMonths),
-            preview.money.displayText(style: currencyDisplayStyle)
-        )
-    }
-
     private func confirmCurrentTerms(_ preview: SubscriptionRenewalPreview) {
         confirmingSubscriptionID = preview.subscriptionID
         renewalActionPreview = nil
-        let request = SubscriptionRenewalRequest(
-            subscriptionID: preview.subscriptionID,
-            expectedRevision: preview.expectedRevision,
-            expectedExpiry: preview.previousExpiry,
-            cycleMonths: preview.cycleMonths,
-            quotedMoney: preview.money,
-            paymentDate: .today,
-            paymentMoney: preview.money,
-            paymentNote: ""
-        )
+        let request = preview.currentTermsRequest(paymentDate: .today)
         Task { @MainActor in
             do {
                 try await confirmRenewal(request)

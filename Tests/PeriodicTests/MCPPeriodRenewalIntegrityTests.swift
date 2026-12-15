@@ -8,7 +8,7 @@ struct MCPPeriodRenewalIntegrityTests {
     @Test(arguments: [false, true])
     func expandedPeriodPatchPreservesOmissionsAndHonorsExplicitClears(clearsFields: Bool) async throws {
         try await withFixture { services, context, token in
-            let subscription = try await createSubscription(services, sharing: true)
+            let subscription = try await createSubscription(services, sharing: .participant)
             let store = try #require(services.subscriptionStore)
             let period = SubscriptionPeriodCreateInput(
                 id: UUID(), subscriptionID: subscription.id, billingKind: .recurring,
@@ -87,10 +87,12 @@ struct MCPPeriodRenewalIntegrityTests {
         }
     }
 
-    @Test(arguments: [false, true])
-    func renewalPreviewMatchesActualPaymentAndRedactsSensitiveFields(explicitPayment: Bool) async throws {
+    @Test(arguments: [false, true], [nil, SubscriptionSharingRole.organizer])
+    func renewalPreviewMatchesActualPaymentAndRedactsSensitiveFields(
+        explicitPayment: Bool, sharing: SubscriptionSharingRole?
+    ) async throws {
         try await withFixture { services, context, token in
-            let subscription = try await createSubscription(services, renews: true)
+            let subscription = try await createSubscription(services, sharing: sharing, renews: true)
             var arguments: [String: MCPJSONValue] = [
                 "subscriptionID": .string(subscription.id.uuidString),
                 "expectedRevision": .string("1"),
@@ -106,7 +108,8 @@ struct MCPPeriodRenewalIntegrityTests {
                 .prepareRenewSubscription, arguments: arguments,
                 services: services, context: context, token: token
             )
-            let expectedMoney = Money(minorUnits: explicitPayment ? 900 : 1_234, currency: .cny)
+            let defaultAmount: Int64 = sharing == .organizer ? 10_000 : 1_234
+            let expectedMoney = Money(minorUnits: explicitPayment ? 900 : defaultAmount, currency: .cny)
             let expectedNote = explicitPayment ? "Actual payment note" : ""
             let expectedDate = explicitPayment ? try #require(LocalDate.today.addingDays(-1)) : .today
             #expect(operation.afterDetails.contains("实付金额：\(expectedMoney.displayText)"))
@@ -334,13 +337,16 @@ struct MCPPeriodRenewalIntegrityTests {
 
     private func createSubscription(
         _ services: AppServices,
-        sharing: Bool = false,
+        sharing: SubscriptionSharingRole? = nil,
         renews: Bool = false
     ) async throws -> SubscriptionDTO {
-        let plan = sharing ? SubscriptionSharingPlan(
-            role: .participant, purchaseMoney: nil,
-            members: [.init(id: UUID(), name: "Other member", money: nil)]
-        ) : nil
+        let plan = sharing.map { role in
+            SubscriptionSharingPlan(
+                role: role,
+                purchaseMoney: role == .organizer ? Money(minorUnits: 10_000, currency: .cny) : nil,
+                members: [.init(id: UUID(), name: "Other member", money: nil)]
+            )
+        }
         let input = SubscriptionCreateInput(
             id: UUID(), name: "Isolated period integrity", symbolName: "calendar",
             iconResourceName: nil, iconURLString: nil, category: .tools,

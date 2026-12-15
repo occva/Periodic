@@ -37,10 +37,6 @@ struct SubscriptionDetailAnalytics: Sendable {
         return earliest
     }
 
-    var managedDayCount: Int {
-        max(1, referenceDate.dayNumber - firstManagedDate.dayNumber + 1)
-    }
-
     var managedDurationText: String {
         let months = max(0, Calendar.current.dateComponents(
             [.month],
@@ -75,12 +71,42 @@ struct SubscriptionDetailAnalytics: Sendable {
     }
 
     var actualMonthly: [DetailMoneyTotal] {
-        totalSpent.map { total in
-            DetailMoneyTotal(
-                currency: total.currency,
-                amount: total.amount * Decimal(30) / Decimal(managedDayCount),
-                paymentCount: total.paymentCount
+        guard subscription.billingKind == .recurring, !payments.isEmpty else { return [] }
+        var monthsByPeriod: [UUID: Int] = [:]
+        for period in periods where period.billingKind == .recurring {
+            if let months = period.cycleMonths, months > 0 {
+                monthsByPeriod[period.id] = months
+            }
+        }
+
+        var coverage: [CurrencyCode: PaidCoverage] = [:]
+        for payment in payments {
+            guard let id = payment.periodRecordID, let months = monthsByPeriod[id] else { continue }
+            coverage[payment.money.currency, default: PaidCoverage()].add(
+                payment.money.decimalValue, periodID: id, months: months
             )
+        }
+        return coverage.map { currency, paid in
+            DetailMoneyTotal(
+                currency: currency,
+                amount: paid.amount / Decimal(paid.months),
+                paymentCount: paid.paymentCount
+            )
+        }.sorted { $0.currency.rawValue < $1.currency.rawValue }
+    }
+
+    private struct PaidCoverage {
+        private var periodIDs: Set<UUID> = []
+        private(set) var amount = Decimal.zero
+        private(set) var months = 0
+        private(set) var paymentCount = 0
+
+        mutating func add(_ value: Decimal, periodID: UUID, months: Int) {
+            amount += value
+            paymentCount += 1
+            if periodIDs.insert(periodID).inserted {
+                self.months += months
+            }
         }
     }
 

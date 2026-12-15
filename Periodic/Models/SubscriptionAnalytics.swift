@@ -170,15 +170,14 @@ struct SubscriptionAnalytics: Sendable {
     func reminderItems(within days: Int) -> [SubscriptionListItem] {
         items.filter { item in
             guard item.managementState == .active,
-                  item.billingKindValue == .recurring,
-                  item.reminderEnabled || item.automaticallyRenews,
                   let remainingDays = item.remainingDayCount(relativeTo: referenceDate) else {
                 return false
             }
-            if item.automaticallyRenews && remainingDays <= 0 {
-                return true
+            switch remainingDays {
+            case ..<0: return item.isPendingAutomaticRenewal(relativeTo: referenceDate)
+            case 0: return true
+            default: return remainingDays <= days && (item.reminderEnabled || item.automaticallyRenews)
             }
-            return (0...days).contains(remainingDays)
         }
         .sorted(by: Self.expiryAscending)
     }

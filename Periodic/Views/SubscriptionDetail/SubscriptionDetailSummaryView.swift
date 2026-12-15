@@ -6,6 +6,7 @@ struct SubscriptionDetailSummaryView: View {
     let analytics: SubscriptionDetailAnalytics
 
     var body: some View {
+        let monthly = analytics.actualMonthly
         Grid(horizontalSpacing: 0, verticalSpacing: 0) {
             GridRow {
                 metric(
@@ -34,8 +35,8 @@ struct SubscriptionDetailSummaryView: View {
                 verticalSeparator
                 metric(
                     title: AppLocalization.string("实际月均"),
-                    value: totalsText(analytics.actualMonthly),
-                    detail: AppLocalization.string("按已管理天数折算")
+                    value: totalsText(monthly),
+                    detail: monthlyDetail(monthly)
                 )
             }
         }
@@ -84,6 +85,17 @@ struct SubscriptionDetailSummaryView: View {
         case 0: AppLocalization.string("今天到期")
         default: AppLocalization.format("还有 %d 天", days)
         }
+    }
+
+    private func monthlyDetail(_ monthly: [DetailMoneyTotal]) -> String {
+        guard analytics.subscription.billingKind == .recurring else {
+            return AppLocalization.string("终生购买不折算月均")
+        }
+        let excluded = analytics.payments.count - monthly.reduce(0) { $0 + $1.paymentCount }
+        if excluded > 0 {
+            return AppLocalization.format("按关联周期折算\n未计入 %d 笔付款", excluded)
+        }
+        return AppLocalization.string("按关联周期折算")
     }
 
     private func totalsText(_ totals: [DetailMoneyTotal]) -> String {

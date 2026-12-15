@@ -257,6 +257,27 @@ struct SubscriptionSharingTests {
     }
 
     @MainActor
+    @Test(arguments: [SubscriptionSharingRole.organizer, .participant])
+    func currentTermsRecordTheDisplayedPaymentAndKeepThePersonalQuote(role: SubscriptionSharingRole) async throws {
+        let store = SubscriptionStore(database: DatabaseSession(modelContainer: try makeContainer()))
+        let plan = SubscriptionSharingPlan(
+            role: role, purchaseMoney: price(10_000), members: [member(money: price(5_000))]
+        )
+        let input = makeInput(money: price(2_500), sharing: plan)
+        _ = try await store.create(input)
+        let subscription = try #require(try await store.fetchAll().first)
+        let preview = try SubscriptionRenewalRule.preview(subscription: subscription, referenceDate: .today)
+        let expected = role == .organizer ? price(10_000) : price(2_500)
+        #expect(preview.currentTermsDescription(style: .code).contains(expected.displayText))
+        let request = preview.currentTermsRequest(paymentDate: .today)
+        _ = try await store.confirmAutomaticRenewal(request)
+        let detail = try await store.fetchDetail(for: input.id)
+        #expect(detail.payments.map(\.money) == [expected])
+        #expect(detail.periods.first { $0.source == .renewal }?.money == price(2_500))
+        #expect(detail.subscription.money == price(2_500))
+    }
+
+    @MainActor
     @Test func renewalRecordsGrossPaymentPersonalQuoteAndSnapshotOnce() async throws {
         let container = try makeContainer()
         let containerDatabase = DatabaseSession(modelContainer: container)

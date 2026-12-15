@@ -188,11 +188,7 @@ struct SubscriptionDetailView: View {
             Button("取消", role: .cancel) {}
         } message: {
             if let renewalPreview {
-                Text(String(
-                    format: AppLocalization.string("当前方案为 %@，%@。"),
-                    renewalCycleTitle,
-                    renewalPreview.defaultPaymentMoney.displayText(style: currencyDisplayStyle)
-                ))
+                Text(renewalPreview.currentTermsDescription(style: currencyDisplayStyle))
             }
         }
         .confirmationDialog(
@@ -570,25 +566,10 @@ struct SubscriptionDetailView: View {
         )
     }
 
-    private var renewalCycleTitle: String {
-        guard let renewalPreview else { return AppLocalization.string("自定义") }
-        return BillingCycle(rawValue: renewalPreview.cycleMonths)?.title
-            ?? AppLocalization.string("自定义")
-    }
-
     private func confirmRenewalWithCurrentTerms() {
         guard let renewalPreview else { return }
         isConfirmingRenewal = true
-        let request = SubscriptionRenewalRequest(
-            subscriptionID: currentSubscription.id,
-            expectedRevision: renewalPreview.expectedRevision,
-            expectedExpiry: renewalPreview.previousExpiry,
-            cycleMonths: renewalPreview.cycleMonths,
-            quotedMoney: renewalPreview.money,
-            paymentDate: .today,
-            paymentMoney: renewalPreview.defaultPaymentMoney,
-            paymentNote: ""
-        )
+        let request = renewalPreview.currentTermsRequest(paymentDate: .today)
         Task { @MainActor in
             do {
                 try await confirmAutomaticRenewal(request)

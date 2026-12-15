@@ -58,7 +58,7 @@
 "正在订阅" = "Active Subscriptions";
 "待续费" = "Renewals Due";
 "今日到期" = "Due Today";
-"今日没有到期提醒" = "No Reminders Due Today";
+"今天没有到期的订阅" = "No Subscriptions Due Today";
 "暂无待续费项目" = "No Renewals Due";
 "约值暂不可用" = "Estimate Unavailable";
 "约 %@" = "Approx. %@";
@@ -410,7 +410,7 @@
 "全部提醒" = "All Reminders";
 "提醒范围" = "Reminder Scope";
 "临近到期与待续费项目会显示在这里。" = "Upcoming expirations and renewals due appear here.";
-"今天到期且已启用提醒的项目会显示在这里。" = "Subscriptions due today with reminders enabled appear here.";
+"今天到期的启用中订阅都会显示在这里，包括已关闭提醒的订阅。" = "All active subscriptions due today appear here, even when reminders are off.";
 "到期后需要处理的自动续费会显示在这里。" = "Automatic renewals that need action appear here after expiration.";
 "已逾期 %d 天" = "%d Days Overdue";
 "%d 天后到期" = "Expires in %d Days";
@@ -449,10 +449,10 @@
 "已续费" = "Renewed";
 "订阅提醒" = "Subscription Reminders";
 "今日提醒已处理；订阅日期或提醒设置变化后会自动重新核对。" = "Today's reminders have been handled. Changes to dates or reminder settings are reconciled automatically.";
-"到期提醒会进入全部提醒和今日到期；服务商自动续费到期后还会进入待续费。" = "Expiration reminders appear under All Reminders and Due Today. Provider auto-renewals also appear under Renewals Due after expiration.";
 "确认订阅续费" = "Confirm Subscription Renewal";
 "查看详情" = "View Details";
 "当前方案为 %@，%@。" = "Current terms: %@, %@.";
+"当前方案为 %@，将按订阅总价 %@ 记录实付。" = "Current terms: %@. The full subscription price of %@ will be recorded as paid.";
 "只有使用中的周期订阅才能确认自动续费。" = "Only active recurring subscriptions can be confirmed as renewed.";
 "尚未到续费确认日期。" = "This subscription is not due for renewal confirmation yet.";
 "订阅周期无效，无法计算下一周期。" = "The billing cycle is invalid, so the next period cannot be calculated.";
@@ -743,7 +743,9 @@
 "已管理" = "Managed";
 "累计实付" = "Total Paid";
 "实际月均" = "Actual Monthly Average";
-"按已管理天数折算" = "Calculated from managed days";
+"按关联周期折算" = "Based on linked periods";
+"按关联周期折算\n未计入 %d 笔付款" = "Based on linked periods\nPayments excluded: %d";
+"终生购买不折算月均" = "Not applicable to lifetime purchases";
 "不续费、不提醒" = "No renewal or reminder";
 "不足 1 个月" = "Less than 1 month";
 "没有已记录付款" = "No recorded payments";

@@ -46,6 +46,28 @@ struct SubscriptionRenewalPreview: Equatable, Sendable {
     var defaultPaymentMoney: Money {
         sharing?.defaultPaymentMoney(myMoney: money) ?? money
     }
+
+    func currentTermsDescription(style: CurrencyDisplayStyle) -> String {
+        let cycle = BillingCycle(rawValue: cycleMonths)?.title ?? AppLocalization.string("自定义")
+        let amount = defaultPaymentMoney.displayText(style: style)
+        if sharing?.role == .organizer {
+            return AppLocalization.format("当前方案为 %@，将按订阅总价 %@ 记录实付。", cycle, amount)
+        }
+        return AppLocalization.format("当前方案为 %@，%@。", cycle, amount)
+    }
+
+    func currentTermsRequest(paymentDate: LocalDate) -> SubscriptionRenewalRequest {
+        SubscriptionRenewalRequest(
+            subscriptionID: subscriptionID,
+            expectedRevision: expectedRevision,
+            expectedExpiry: previousExpiry,
+            cycleMonths: cycleMonths,
+            quotedMoney: money,
+            paymentDate: paymentDate,
+            paymentMoney: defaultPaymentMoney,
+            paymentNote: ""
+        )
+    }
 }
 
 extension SubscriptionRenewalPreview: Identifiable {

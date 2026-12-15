@@ -126,9 +126,10 @@ struct SubscriptionListItem: Identifiable, Hashable, Sendable {
         money.displayText(style: style)
     }
 
-    func paymentSummary(style: CurrencyDisplayStyle) -> String {
+    func paymentSummary(style: CurrencyDisplayStyle, amount: Money? = nil) -> String {
+        let price = (amount ?? money).displayText(style: style)
         guard billingKindValue == .recurring, let cycleMonths else {
-            return money.displayText(style: style)
+            return price
         }
         let cadence = switch cycleMonths {
         case 1: AppLocalization.string("月付")
@@ -141,7 +142,7 @@ struct SubscriptionListItem: Identifiable, Hashable, Sendable {
                 cycleMonths
             )
         }
-        return "\(cadence) \(money.displayText(style: style))"
+        return "\(cadence) \(price)"
     }
 
     var monthlyEstimate: String {

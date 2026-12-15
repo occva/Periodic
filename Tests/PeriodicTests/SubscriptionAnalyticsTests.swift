@@ -285,25 +285,40 @@ struct SubscriptionAnalyticsTests {
             name: "普通历史过期",
             expiry: LocalDate(dayNumber: anchor.dayNumber - 2)
         )
-        let disabledReminder = makeInput(
-            name: "未启用提醒",
-            expiry: anchor,
-            reminderEnabled: false
-        )
+        let dueToday = makeInput(name: "今日到期", expiry: anchor, reminderEnabled: false)
+        let inactive = makeInput(name: "已停用", expiry: anchor, managementState: .inactive)
         let analytics = SubscriptionAnalytics(
             items: [
                 overdueRenewal,
                 upcomingReminder,
                 distantReminder,
                 expiredOrdinaryReminder,
-                disabledReminder,
+                dueToday,
+                inactive,
             ]
                 .map(makeListItem),
             referenceDate: anchor
         )
 
         #expect(analytics.automaticRenewalDueItems.map(\.name) == ["待确认"])
-        #expect(analytics.reminderItems(within: 15).map(\.name) == ["待确认", "即将到期"])
+        let reminders = analytics.reminderItems(within: 15)
+        #expect(reminders.map(\.name) == ["待确认", "今日到期", "即将到期"])
+        #expect(reminders.filter { $0.remainingDayCount(relativeTo: anchor) == 0 }.map(\.id) == [dueToday.id])
+    }
+
+    @Test func automaticRenewalDueTodayAppearsOnceThenRemainsPending() {
+        let renewal = makeListItem(makeInput(name: "自动续费", expiry: anchor, automaticallyRenews: true))
+        let manual = makeListItem(makeInput(name: "手动续费", expiry: anchor, reminderEnabled: false))
+        let items = [renewal, manual]
+        let yesterday = SubscriptionAnalytics(items: items, referenceDate: LocalDate(dayNumber: anchor.dayNumber - 1))
+        #expect(yesterday.reminderItems(within: 15) == [renewal])
+
+        let today = SubscriptionAnalytics(items: items, referenceDate: anchor)
+        #expect(today.reminderItems(within: 0) == today.effectiveRecurringItems)
+        #expect(today.automaticRenewalDueItems == [renewal])
+
+        let tomorrow = SubscriptionAnalytics(items: items, referenceDate: LocalDate(dayNumber: anchor.dayNumber + 1))
+        #expect(tomorrow.reminderItems(within: 15) == [renewal])
     }
 
     @Test func dashboardMetricItemsMatchCardCountsAndStatusScope() {

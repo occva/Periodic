@@ -151,7 +151,7 @@ extension MCPMutationCoordinator {
         )
         let paymentMoney = arguments.paymentAmountMinor.map {
             Money(minorUnits: $0, currency: preview.money.currency)
-        } ?? preview.money
+        } ?? preview.defaultPaymentMoney
         let paymentDate = try arguments.require(arguments.paymentDate, field: "paymentDate")
         let paymentNote = arguments.paymentNote ?? arguments.note ?? ""
         try validatePayment(SubscriptionPaymentCreateInput(

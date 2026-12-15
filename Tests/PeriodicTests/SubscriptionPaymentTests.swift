@@ -333,7 +333,7 @@ struct SubscriptionPaymentTests {
         let store = try makeStore()
         let input = try makeSubscriptionInput()
         _ = try await store.create(input)
-        var subscription = try #require(try await store.fetchAll().first)
+        let subscription = try #require(try await store.fetchAll().first)
         let period = try #require(try await store.fetchPeriods(for: subscription.id).first)
         try await store.addPayment(
             SubscriptionPaymentAddInput(
@@ -353,15 +353,25 @@ struct SubscriptionPaymentTests {
             )
         )
 
-        subscription = try #require(try await store.fetchAll().first)
+        let before = try await store.fetchDetail(for: subscription.id)
+        let linked = SubscriptionDetailAnalytics(
+            subscription: before.subscription, periods: before.periods, payments: before.payments, referenceDate: period.start
+        )
+        #expect(linked.actualMonthly == [DetailMoneyTotal(currency: .cny, amount: 1, paymentCount: 1)])
         try await store.deletePeriod(
             SubscriptionPeriodDeleteInput(
                 original: period,
-                expectedSubscriptionRevision: subscription.revision
+                expectedSubscriptionRevision: before.subscription.revision
             )
         )
 
-        let payment = try #require(try await store.fetchPayments(for: subscription.id).first)
+        let after = try await store.fetchDetail(for: subscription.id)
+        let unlinked = SubscriptionDetailAnalytics(
+            subscription: after.subscription, periods: after.periods, payments: after.payments, referenceDate: period.start
+        )
+        #expect(unlinked.actualMonthly.isEmpty)
+        #expect(unlinked.totalSpent == [DetailMoneyTotal(currency: .cny, amount: 12, paymentCount: 1)])
+        let payment = try #require(after.payments.first)
         #expect(payment.periodRecordID == nil)
         #expect(payment.periodStart == period.start)
         #expect(payment.periodEnd == period.end)
