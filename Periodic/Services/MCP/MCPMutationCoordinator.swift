@@ -122,8 +122,8 @@ final class MCPMutationCoordinator {
                 warnings: plan.warnings,
                 expiresAt: .now.addingTimeInterval(5 * 60)
             )
-        } catch MCPProposalRegistry.RegistryError.idempotencyKeyReused {
-            throw MCPBusinessError(.idempotencyKeyReused, message: "幂等键已用于不同请求。")
+        } catch {
+            throw map(error)
         }
 
         do {
@@ -327,6 +327,8 @@ final class MCPMutationCoordinator {
                 return MCPBusinessError(.operationNotFound, message: error.localizedDescription)
             case .idempotencyKeyReused:
                 return MCPBusinessError(.idempotencyKeyReused, message: error.localizedDescription)
+            case .queueFull:
+                return MCPBusinessError(.proposalQueueFull, message: error.localizedDescription)
             case .invalidTransition:
                 return MCPBusinessError(.operationRejected, message: error.localizedDescription)
             }

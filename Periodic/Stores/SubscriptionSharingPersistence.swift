@@ -5,7 +5,7 @@ import SwiftData
 struct SubscriptionSharingPersistence {
     enum Scope {
         case currentSubscriptions
-        case subscription(UUID)
+        case currentSubscription(UUID)
         case all
     }
 
@@ -15,8 +15,15 @@ struct SubscriptionSharingPersistence {
     }
 
     struct PeriodPlanLoadResult {
-        let plansByOwnerKey: [String: SubscriptionSharingPlan]
+        let plans: [UUID: (subscriptionID: UUID, plan: SubscriptionSharingPlan)]
         let invalidPeriodIDs: Set<UUID>
+
+        func plan(for period: SubscriptionPeriodRecord) throws -> SubscriptionSharingPlan? {
+            guard !invalidPeriodIDs.contains(period.id) else { throw SubscriptionSharingError.invalidStoredPlan }
+            guard let snapshot = plans[period.id] else { return nil }
+            guard snapshot.subscriptionID == period.subscriptionID else { throw SubscriptionSharingError.invalidStoredPlan }
+            return snapshot.plan
+        }
     }
 
     let context: ModelContext
@@ -33,21 +40,15 @@ struct SubscriptionSharingPersistence {
         return plansByOwnerKey
     }
 
-    func loadCurrentPlans() throws -> CurrentPlanLoadResult {
-        let records = try records(in: .currentSubscriptions)
-        let groupedRecords = Dictionary(grouping: records, by: \.ownerKey)
+    func loadCurrentPlans(for subscriptionID: UUID? = nil) throws -> CurrentPlanLoadResult {
+        let records = try records(in: subscriptionID.map(Scope.currentSubscription) ?? .currentSubscriptions)
         var plansByOwnerKey: [String: SubscriptionSharingPlan] = [:]
         var invalidSubscriptionIDs: Set<UUID> = []
 
-        for (ownerKey, ownerRecords) in groupedRecords {
-            guard ownerRecords.count == 1, let record = ownerRecords.first else {
-                for record in ownerRecords {
-                    invalidSubscriptionIDs.formUnion(affectedSubscriptionIDs(for: record))
-                }
-                continue
-            }
+        for record in records {
             do {
-                plansByOwnerKey[ownerKey] = try decode(record)
+                guard plansByOwnerKey[record.ownerKey] == nil else { throw SubscriptionSharingError.invalidStoredPlan }
+                plansByOwnerKey[record.ownerKey] = try decode(record)
             } catch {
                 invalidSubscriptionIDs.formUnion(affectedSubscriptionIDs(for: record))
             }
@@ -59,42 +60,46 @@ struct SubscriptionSharingPersistence {
         )
     }
 
-    func loadPeriodPlans(for subscriptionID: UUID) throws -> PeriodPlanLoadResult {
-        let records = try records(in: .subscription(subscriptionID)).filter {
-            $0.periodID != nil || $0.ownerKey.hasPrefix("period:")
+    func loadPeriodPlans(for periods: [SubscriptionPeriodRecord], scoped: Bool) throws -> PeriodPlanLoadResult {
+        guard !periods.isEmpty else { return PeriodPlanLoadResult(plans: [:], invalidPeriodIDs: []) }
+        var descriptor = FetchDescriptor<SubscriptionSharingRecord>()
+        if scoped {
+            // Fetch by period identity even if a damaged snapshot names another subscription.
+            let keys = periods.map { SubscriptionSharingRecord.key(subscriptionID: $0.subscriptionID, periodID: $0.id) }
+            let ids = periods.map(\.id)
+            descriptor.predicate = #Predicate { record in
+                keys.contains(record.ownerKey) || record.periodID.flatMap { ids.contains($0) } == true
+                    || (record.periodID == nil && record.ownerKey.starts(with: "period:"))
+            }
         }
-        let groupedRecords = Dictionary(grouping: records, by: \.ownerKey)
-        var plansByOwnerKey: [String: SubscriptionSharingPlan] = [:]
+        var plans: [UUID: (subscriptionID: UUID, plan: SubscriptionSharingPlan)] = [:]
         var invalidPeriodIDs: Set<UUID> = []
-
-        for (ownerKey, ownerRecords) in groupedRecords {
+        for record in try context.fetch(descriptor) where record.periodID != nil || record.ownerKey.hasPrefix("period:") {
             do {
-                guard ownerRecords.count == 1, let record = ownerRecords.first else {
+                guard let periodID = record.periodID, plans[periodID] == nil else {
                     throw SubscriptionSharingError.invalidStoredPlan
                 }
-                plansByOwnerKey[ownerKey] = try decode(record)
+                plans[periodID] = (record.subscriptionID, try decode(record))
             } catch {
-                for record in ownerRecords {
-                    if let periodID = record.periodID { invalidPeriodIDs.insert(periodID) }
-                    if record.ownerKey.hasPrefix("period:"),
-                       let periodID = UUID(uuidString: String(record.ownerKey.dropFirst("period:".count))) {
-                        invalidPeriodIDs.insert(periodID)
-                    }
+                if let periodID = record.periodID { invalidPeriodIDs.insert(periodID) }
+                if record.ownerKey.hasPrefix("period:"),
+                   let periodID = UUID(uuidString: String(record.ownerKey.dropFirst("period:".count))) {
+                    invalidPeriodIDs.insert(periodID)
                 }
             }
         }
 
-        return PeriodPlanLoadResult(
-            plansByOwnerKey: plansByOwnerKey,
-            invalidPeriodIDs: invalidPeriodIDs
-        )
+        return PeriodPlanLoadResult(plans: plans, invalidPeriodIDs: invalidPeriodIDs)
     }
 
     private func records(in scope: Scope) throws -> [SubscriptionSharingRecord] {
         let descriptor: FetchDescriptor<SubscriptionSharingRecord>
         switch scope {
-        case .subscription(let subscriptionID):
-            descriptor = FetchDescriptor(predicate: #Predicate { $0.subscriptionID == subscriptionID })
+        case .currentSubscription(let subscriptionID):
+            let key = SubscriptionSharingRecord.key(subscriptionID: subscriptionID)
+            descriptor = FetchDescriptor(predicate: #Predicate {
+                $0.periodID == nil && ($0.subscriptionID == subscriptionID || $0.ownerKey == key)
+            })
         case .currentSubscriptions:
             descriptor = FetchDescriptor(predicate: #Predicate { $0.periodID == nil })
         case .all:

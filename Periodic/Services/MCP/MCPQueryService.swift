@@ -1,24 +1,7 @@
 import Foundation
 
-struct MCPSearchSubscriptionsInput: Codable, Sendable {
-    let query: String?
-    let managementStates: [String]?
-    let billingKinds: [String]?
-    let categories: [String]?
-    let sort: String?
-    let direction: String?
-    let pageSize: Int?
-    let cursor: String?
-}
-
 struct MCPSubscriptionIDInput: Codable, Sendable {
     let subscriptionID: UUID
-}
-
-struct MCPSubscriptionListInput: Codable, Sendable {
-    let subscriptionID: UUID
-    let pageSize: Int?
-    let cursor: String?
 }
 
 struct MCPPageInput: Codable, Sendable {
@@ -43,12 +26,6 @@ struct MCPOverviewInput: Codable, Sendable {
     let baseCurrency: String?
     let ratePolicy: String?
 }
-struct MCPTemplateListInput: Codable, Sendable {
-    let query: String?
-    let source: String?
-    let pageSize: Int?
-    let cursor: String?
-}
 
 struct MCPTemplateIDInput: Codable, Sendable {
     let key: String
@@ -72,6 +49,7 @@ struct MCPAppleIconCandidateDTO: Codable, Sendable {
 final class MCPQueryService {
     private let services: AppServices
     private let iconTokens = MCPAppleIconSelectionTokenStore()
+    private let historyPages = MCPHistoryPageIndex()
 
     init(services: AppServices) {
         self.services = services
@@ -99,61 +77,20 @@ final class MCPQueryService {
         _ input: MCPSearchSubscriptionsInput,
         context: MCPAccessContext
     ) async throws -> MCPPage<MCPSubscriptionDTO> {
-        let result = try await services.automationQueries.subscriptions()
+        let (search, signature) = try await input.prepare(pageSize: normalizedPageSize(input.pageSize))
         let metadata = try await services.automationQueries.datasetMetadata()
-        let signature = searchSignature(input)
-        let offset: Int
-        if let value = input.cursor {
-            let cursor = try MCPPageCursor.decode(value)
-            try cursor.validate(
-                metadata: metadata,
-                credentialID: context.credential.id,
-                toolName: .searchSubscriptions,
-                querySignature: signature
-            )
-            offset = cursor.nextOffset
-        } else {
-            offset = 0
-        }
-
-        let query = input.query?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let states = Set(input.managementStates ?? [])
-        let billingKinds = Set(input.billingKinds ?? [])
-        let categories = Set(input.categories ?? [])
-        var values = result.subscriptions.filter { value in
-            if let query, !query.isEmpty {
-                let matches = value.name.localizedCaseInsensitiveContains(query)
-                    || value.category.rawValue.localizedCaseInsensitiveContains(query)
-                    || value.accountLabel?.localizedCaseInsensitiveContains(query) == true
-                if !matches { return false }
-            }
-            if !states.isEmpty, !states.contains(value.managementState.rawValue) { return false }
-            if !billingKinds.isEmpty, !billingKinds.contains(value.billingKind.rawValue) { return false }
-            if !categories.isEmpty, !categories.contains(value.category.rawValue) { return false }
-            return true
-        }
-        let ascending = input.direction == "ascending"
-        let less: (SubscriptionDTO, SubscriptionDTO) -> Bool = { lhs, rhs in
-            switch input.sort ?? "updatedAt" {
-            case "name":
-                let comparison = lhs.name.localizedStandardCompare(rhs.name)
-                return comparison == .orderedSame
-                    ? lhs.id.uuidString < rhs.id.uuidString
-                    : comparison == .orderedAscending
-            case "expiry":
-                return self.expiryLess(lhs, rhs, ascending: ascending)
-            default:
-                return lhs.updatedAt == rhs.updatedAt
-                    ? lhs.id.uuidString < rhs.id.uuidString
-                    : lhs.updatedAt < rhs.updatedAt
-            }
-        }
-        values.sort {
-            input.sort == "expiry" ? less($0, $1) : (ascending ? less($0, $1) : less($1, $0))
-        }
+        let offset = try pageOffset(
+            cursor: input.cursor,
+            metadata: metadata,
+            context: context,
+            tool: .searchSubscriptions,
+            querySignature: signature
+        )
+        let result = try await services.automationQueries.subscriptions()
+        let values = await search.results(in: result.subscriptions)
         return try makePage(
-            items: values.map(MCPSubscriptionDTO.init),
-            pageSize: input.pageSize,
+            items: values.lazy.map(MCPSubscriptionDTO.init),
+            pageSize: search.pageSize,
             offset: offset,
             metadata: metadata,
             context: context,
@@ -278,11 +215,12 @@ final class MCPQueryService {
     }
 
     func periods(
-        _ input: MCPSubscriptionListInput,
+        _ input: MCPPeriodListInput,
         context: MCPAccessContext
     ) async throws -> MCPPage<MCPPeriodDTO> {
+        let search = try input.normalized(pageSize: normalizedPageSize(input.pageSize))
+        let signature = try MCPPageCursor.digest(of: search)
         let metadata = try await services.automationQueries.datasetMetadata()
-        let signature = "subscription=\(input.subscriptionID.uuidString)|pageSize=\(normalizedPageSize(input.pageSize))"
         let offset = try pageOffset(
             cursor: input.cursor,
             metadata: metadata,
@@ -290,24 +228,19 @@ final class MCPQueryService {
             tool: .listPeriods,
             querySignature: signature
         )
-        let result = try await services.automationQueries.loadPeriods(
-            subscriptionID: input.subscriptionID
-        )
-        let values = result.items.sorted {
-            $0.createdAt == $1.createdAt
-                ? $0.id.uuidString < $1.id.uuidString
-                : $0.createdAt < $1.createdAt
-        }.map(MCPPeriodDTO.init)
-        return try makePage(
-            items: values,
-            pageSize: input.pageSize,
-            offset: offset,
-            metadata: metadata,
-            context: context,
-            tool: .listPeriods,
-            querySignature: signature,
-            incomplete: result.invalidRecordCount > 0,
-            invalidRecordCount: result.invalidRecordCount
+        let queries = services.automationQueries
+        return try await historyPages.page(
+            key: .init(datasetID: metadata.id, revision: metadata.revision, credentialID: context.credential.id,
+                       tool: .listPeriods, signature: signature),
+            offset: offset, pageSize: normalizedPageSize(search.pageSize),
+            prepare: {
+                let result = try await queries.loadPeriods(
+                    in: .init(subscriptionID: search.subscriptionID), hasPayment: search.hasPayment
+                )
+                return (await search.results(in: result.items), result.invalidRecordCount)
+            },
+            fetch: { try await queries.loadPeriods(in: .records($0)).items },
+            transform: MCPPeriodDTO.init
         )
     }
 
@@ -316,7 +249,7 @@ final class MCPQueryService {
         id: UUID,
         context: MCPAccessContext
     ) async throws -> MCPPeriodDTO {
-        let result = try await services.automationQueries.loadPeriods(subscriptionID: subscriptionID)
+        let result = try await services.automationQueries.loadPeriods(in: .subscription(subscriptionID))
         guard let value = result.items.first(where: { $0.id == id }) else {
             if result.invalidRecordIDs.contains(id) {
                 throw MCPBusinessError(.invalidStoredRecord, message: "周期记录无法读取。")
@@ -327,11 +260,13 @@ final class MCPQueryService {
     }
 
     func payments(
-        _ input: MCPSubscriptionListInput,
+        _ input: MCPPaymentListInput,
         context: MCPAccessContext
     ) async throws -> MCPPage<MCPPaymentDTO> {
+        let search = try input.normalized(pageSize: normalizedPageSize(input.pageSize))
+        let amountRange = try search.amountRange()
+        let signature = try MCPPageCursor.digest(of: search)
         let metadata = try await services.automationQueries.datasetMetadata()
-        let signature = "subscription=\(input.subscriptionID.uuidString)|pageSize=\(normalizedPageSize(input.pageSize))"
         let offset = try pageOffset(
             cursor: input.cursor,
             metadata: metadata,
@@ -339,24 +274,21 @@ final class MCPQueryService {
             tool: .listPayments,
             querySignature: signature
         )
-        let result = try await services.automationQueries.loadPayments(
-            subscriptionID: input.subscriptionID
-        )
-        let values = result.items.sorted {
-            $0.createdAt == $1.createdAt
-                ? $0.id.uuidString < $1.id.uuidString
-                : $0.createdAt < $1.createdAt
-        }.map(MCPPaymentDTO.init)
-        return try makePage(
-            items: values,
-            pageSize: input.pageSize,
-            offset: offset,
-            metadata: metadata,
-            context: context,
-            tool: .listPayments,
-            querySignature: signature,
-            incomplete: result.invalidRecordCount > 0,
-            invalidRecordCount: result.invalidRecordCount
+        let queries = services.automationQueries
+        return try await historyPages.page(
+            key: .init(datasetID: metadata.id, revision: metadata.revision, credentialID: context.credential.id,
+                       tool: .listPayments, signature: signature),
+            offset: offset, pageSize: normalizedPageSize(search.pageSize),
+            prepare: {
+                let result = try await queries.loadPayments(in: .init(subscriptionID: search.subscriptionID))
+                let parents = search.needsSubscriptions ? try await queries.subscriptions(id: search.subscriptionID) : nil
+                let values = await search.results(
+                    in: result.items, subscriptions: parents?.subscriptions, amountRange: amountRange
+                )
+                return (values, result.invalidRecordCount + (parents?.invalidRecordCount ?? 0))
+            },
+            fetch: { try await queries.loadPayments(in: .records($0)).items },
+            transform: MCPPaymentDTO.init
         )
     }
 
@@ -365,7 +297,7 @@ final class MCPQueryService {
         id: UUID,
         context: MCPAccessContext
     ) async throws -> MCPPaymentDTO {
-        let result = try await services.automationQueries.loadPayments(subscriptionID: subscriptionID)
+        let result = try await services.automationQueries.loadPayments(in: .subscription(subscriptionID))
         guard let value = result.items.first(where: { $0.id == id }) else {
             if result.invalidRecordIDs.contains(id) {
                 throw MCPBusinessError(.invalidStoredRecord, message: "付款记录无法读取。")
@@ -379,18 +311,9 @@ final class MCPQueryService {
         _ input: MCPTemplateListInput,
         context: MCPAccessContext
     ) async throws -> MCPPage<MCPTemplateDTO> {
-        let source: TemplateSource
-        if let rawSource = input.source {
-            guard let value = TemplateSource(rawValue: rawSource) else {
-                throw MCPBusinessError(.invalidFieldValue, message: "source 无效。")
-            }
-            source = value
-        } else {
-            source = .all
-        }
-        let query = input.query?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let search = input.normalized(pageSize: normalizedPageSize(input.pageSize))
+        let signature = try MCPPageCursor.digest(of: search)
         let metadata = try await services.automationQueries.datasetMetadata()
-        let signature = "query=\(query ?? "")|source=\(source.rawValue)|pageSize=\(normalizedPageSize(input.pageSize))"
         let offset = try pageOffset(
             cursor: input.cursor,
             metadata: metadata,
@@ -398,23 +321,11 @@ final class MCPQueryService {
             tool: .listTemplates,
             querySignature: signature
         )
-        let values = try await services.automationQueries.templates().templates
-            .filter { value in
-                guard source == .all || value.source == source else { return false }
-                guard let query, !query.isEmpty else { return true }
-                return value.name.localizedCaseInsensitiveContains(query)
-                    || value.aliases.contains { $0.localizedCaseInsensitiveContains(query) }
-            }
-            .sorted {
-                let comparison = $0.name.localizedStandardCompare($1.name)
-                return comparison == .orderedSame
-                    ? $0.key.stableID < $1.key.stableID
-                    : comparison == .orderedAscending
-            }
-            .map(MCPTemplateDTO.init)
+        let snapshot = try await services.automationQueries.templates()
+        let values = await search.results(in: snapshot.templates)
         return try makePage(
-            items: values,
-            pageSize: input.pageSize,
+            items: values.lazy.map(MCPTemplateDTO.init),
+            pageSize: search.pageSize,
             offset: offset,
             metadata: metadata,
             context: context,
@@ -511,35 +422,6 @@ final class MCPQueryService {
         _ = try await iconTokens.resolve(token, credentialID: credentialID, consume: false)
     }
 
-    private func searchSignature(_ input: MCPSearchSubscriptionsInput) -> String {
-        [
-            input.query ?? "",
-            (input.managementStates ?? []).sorted().joined(separator: ","),
-            (input.billingKinds ?? []).sorted().joined(separator: ","),
-            (input.categories ?? []).sorted().joined(separator: ","),
-            input.sort ?? "updatedAt",
-            input.direction ?? "descending",
-            String(min(max(input.pageSize ?? 50, 1), 100))
-        ].joined(separator: "|")
-    }
-
-    private func expiryLess(
-        _ lhs: SubscriptionDTO,
-        _ rhs: SubscriptionDTO,
-        ascending: Bool
-    ) -> Bool {
-        switch (lhs.expiry, rhs.expiry) {
-        case let (left?, right?):
-            if left != right { return ascending ? left < right : left > right }
-            return lhs.id.uuidString < rhs.id.uuidString
-        case (_?, nil):
-            return true
-        case (nil, _?):
-            return false
-        case (nil, nil):
-            return lhs.id.uuidString < rhs.id.uuidString
-        }
-    }
     private func pageOffset(
         cursor: String?,
         metadata: AutomationDatasetMetadata,
@@ -559,7 +441,7 @@ final class MCPQueryService {
     }
 
     private func makePage<Item: Codable & Sendable>(
-        items: [Item],
+        items: some RandomAccessCollection<Item>,
         pageSize requestedPageSize: Int?,
         offset: Int,
         metadata: AutomationDatasetMetadata,
@@ -586,7 +468,7 @@ final class MCPQueryService {
             nextCursor = nil
         }
         return MCPPage(
-            items: Array(items[start..<end]),
+            items: Array(items.dropFirst(start).prefix(pageSize)),
             nextCursor: nextCursor,
             incomplete: incomplete,
             invalidRecordCount: invalidRecordCount

@@ -1,5 +1,28 @@
 import Foundation
 
+struct SubscriptionExpiry: Sendable {
+    private let expiry: LocalDate?
+    private let referenceDate: LocalDate
+
+    init(kind: BillingKind, expiry: LocalDate?, relativeTo referenceDate: LocalDate) {
+        self.expiry = kind == .recurring ? expiry : nil
+        self.referenceDate = referenceDate
+    }
+
+    var remainingDays: Int? {
+        guard let expiry else { return nil }
+        let (days, overflow) = expiry.dayNumber.subtractingReportingOverflow(referenceDate.dayNumber)
+        return overflow ? nil : days
+    }
+
+    func isPendingAutomaticRenewal(
+        managementState: ManagementState, automaticallyRenews: Bool, cycleMonths: Int?
+    ) -> Bool {
+        guard managementState == .active, automaticallyRenews, (cycleMonths ?? 0) > 0, let expiry else { return false }
+        return expiry <= referenceDate
+    }
+}
+
 struct SubscriptionListItem: Identifiable, Hashable, Sendable {
     let id: UUID
     let name: String
@@ -68,19 +91,14 @@ struct SubscriptionListItem: Identifiable, Hashable, Sendable {
     }
 
     func remainingDayCount(relativeTo referenceDate: LocalDate) -> Int? {
-        guard billingKindValue == .recurring, let expiry else { return nil }
-        return expiry.dayNumber - referenceDate.dayNumber
+        SubscriptionExpiry(kind: billingKindValue, expiry: expiry, relativeTo: referenceDate).remainingDays
     }
 
     func isPendingAutomaticRenewal(relativeTo referenceDate: LocalDate) -> Bool {
-        guard managementState == .active,
-              billingKindValue == .recurring,
-              automaticallyRenews,
-              let expiry,
-              let cycleMonths else {
-            return false
-        }
-        return cycleMonths > 0 && expiry <= referenceDate
+        SubscriptionExpiry(kind: billingKindValue, expiry: expiry, relativeTo: referenceDate)
+            .isPendingAutomaticRenewal(
+                managementState: managementState, automaticallyRenews: automaticallyRenews, cycleMonths: cycleMonths
+            )
     }
 
     var remainingDays: String { remainingDayCount.map(String.init) ?? "—" }

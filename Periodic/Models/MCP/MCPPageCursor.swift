@@ -2,6 +2,8 @@ import CryptoKit
 import Foundation
 
 struct MCPPageCursor: Codable, Sendable {
+    static let lifetime: TimeInterval = 5 * 60
+
     let datasetID: UUID
     let datasetRevision: Int64
     let credentialID: UUID
@@ -9,6 +11,13 @@ struct MCPPageCursor: Codable, Sendable {
     let querySignature: String
     let nextOffset: Int
     let expiresAt: Date
+
+    // Bind every normalized filter without exposing notes or account text in the cursor.
+    static func digest(of query: some Encodable) throws -> String {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        return Data(SHA256.hash(data: try encoder.encode(query))).base64EncodedString()
+    }
 
     func encoded() throws -> String {
         let payload = try Self.encoder.encode(self)
@@ -68,7 +77,7 @@ struct MCPPageCursor: Codable, Sendable {
         toolName: MCPToolName,
         querySignature: String,
         nextOffset: Int,
-        expiresAt: Date = .now.addingTimeInterval(5 * 60)
+        expiresAt: Date = .now.addingTimeInterval(MCPPageCursor.lifetime)
     ) {
         self.datasetID = datasetID
         self.datasetRevision = datasetRevision

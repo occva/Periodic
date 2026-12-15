@@ -75,7 +75,13 @@ enum MCPToolContracts {
                 ("Return the status and receipt of one operation owned by this credential generation.", [], false, false)
         case .searchSubscriptions:
             (readDescription, permission, requiresFull, destructive) =
-                ("Search, filter, sort, and page subscriptions.", [.recordsRead], false, false)
+                ("""
+                Search subscriptions by name, category or account label. Use noteQuery for notes and currencies for \
+                current price codes. Filters combine with AND, values within a list with OR. Expiry is independent \
+                of management state. For today's active subscriptions use managementStates=["active"] and \
+                expiryStatuses=["dueToday"]. Remaining days are inclusive, negative when expired, relative to \
+                referenceDate (default local today). Use isPendingRenewal for automatic renewals awaiting action.
+                """, [.recordsRead], false, false)
         case .getSubscription:
             (readDescription, permission, requiresFull, destructive) =
                 ("Return one subscription and authorized detail fields.", [.recordsRead], false, false)
@@ -85,13 +91,34 @@ enum MCPToolContracts {
         case .getOverview:
             (readDescription, permission, requiresFull, destructive) =
                 ("Return Periodic overview counts and per-currency forecasts.", [.recordsRead], false, false)
-        case .listPeriods, .getPeriod:
+        case .listPeriods:
+            (readDescription, permission, requiresFull, destructive) =
+                ("""
+                Search period history across subscriptions or by subscriptionID. Start and end ranges are inclusive. \
+                Filter by billingKinds, cycleMonths, sources or hasPayment (explicit link). isCurrent tests coverage \
+                on referenceDate (default local today). Sort by createdAt (default ascending) or start.
+                """, [.recordsRead], false, false)
+        case .getPeriod:
             (readDescription, permission, requiresFull, destructive) =
                 ("Read subscription period history.", [.recordsRead], false, false)
-        case .listPayments, .getPayment:
+        case .listPayments:
+            (readDescription, permission, requiresFull, destructive) =
+                ("""
+                Search actual payments across subscriptions or by subscriptionID. query and categories match the \
+                current subscription name and category. Filter by inclusive payment dates, currencies, kinds, \
+                noteQuery, hasAttachments or hasPeriod (explicit link). Sort by createdAt (default ascending), \
+                paymentDate or amount. Amount sorting and inclusive decimal-string bounds require one currency in currencies.
+                """, [.paymentsRead], false, false)
+        case .getPayment:
             (readDescription, permission, requiresFull, destructive) =
                 ("Read authorized subscription payment history.", [.paymentsRead], false, false)
-        case .listTemplates, .getTemplate:
+        case .listTemplates:
+            (readDescription, permission, requiresFull, destructive) =
+                ("""
+                Search template names and aliases by source, effective categories or customCategoryIDs, billingKinds, \
+                cycleMonths, currencies and hasPrice. Zero counts as a configured price. Includes category overrides.
+                """, [.recordsRead], false, false)
+        case .getTemplate:
             (readDescription, permission, requiresFull, destructive) =
                 ("Read built-in and user templates.", [.recordsRead], false, false)
         case .searchAppleIcons:

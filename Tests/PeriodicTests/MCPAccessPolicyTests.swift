@@ -41,6 +41,38 @@ private func issueFullMCPTestCredential(
 }
 
 struct MCPAccessPolicyTests {
+    @Test func requestQuotaReopensOnlyExpiredSlots() async throws {
+        let limiter = MCPRequestLimiter()
+        let id = UUID()
+        let start = Date(timeIntervalSince1970: 1_700_000_000)
+        for index in 0..<120 {
+            let time = start.addingTimeInterval(index == 0 ? 0 : 1)
+            let rejection = await limiter.acquire(credentialID: id, now: time)
+            try #require(rejection == nil)
+            await limiter.release(credentialID: id)
+        }
+        let denied = await limiter.acquire(credentialID: id, now: start.addingTimeInterval(59.25))
+        #expect(denied?.retryAfterMilliseconds == 750)
+        let boundary = start.addingTimeInterval(60)
+        #expect(await limiter.acquire(credentialID: id, now: boundary) == nil)
+        await limiter.release(credentialID: id)
+        let stillLimited = await limiter.acquire(credentialID: id, now: boundary)
+        #expect(stillLimited?.retryAfterMilliseconds == 1_000)
+        #expect(await limiter.acquire(credentialID: UUID(), now: boundary) == nil)
+    }
+
+    @Test func concurrencySlotReopensOnRelease() async {
+        let limiter = MCPRequestLimiter()
+        let id = UUID()
+        for _ in 0..<4 {
+            #expect(await limiter.acquire(credentialID: id) == nil)
+        }
+        let busy = await limiter.acquire(credentialID: id)
+        #expect(busy?.retryAfterMilliseconds == 250)
+        await limiter.release(credentialID: id)
+        #expect(await limiter.acquire(credentialID: id) == nil)
+    }
+
     @Test func globalReadOnlyRemovesWriteCapabilities() {
         let policy = MCPAccessPolicy(globalMode: .readOnly)
 
@@ -447,6 +479,40 @@ struct MCPAccessPolicyTests {
 }
 
 struct MCPProposalRegistryTests {
+    @Test func concurrentRegistrationsShareOnlyUnexpiredPendingSlots() async throws {
+        let registry = MCPProposalRegistry()
+        @Sendable func register(expiresAt: Date) async throws -> UUID {
+            try await registry.register(
+                credentialID: UUID(), tool: .prepareCreateSubscription, idempotencyKey: UUID(),
+                payload: Data(), payloadDigest: "create", summary: "Create", beforeDetails: [],
+                afterDetails: [], impactDetails: [], warnings: [], expiresAt: expiresAt
+            ).operation.id
+        }
+        let expired = try await register(expiresAt: .now.addingTimeInterval(-1))
+        let expiry = Date.now.addingTimeInterval(300)
+        let executing = try await register(expiresAt: expiry)
+        _ = try await registry.markExecuting(id: executing)
+        let accepted = try await withThrowingTaskGroup(of: Bool.self) { group in
+            for _ in 0..<104 {
+                group.addTask {
+                    do {
+                        _ = try await register(expiresAt: expiry)
+                        return true
+                    } catch MCPProposalRegistry.RegistryError.queueFull {
+                        return false
+                    }
+                }
+            }
+            var count = 0
+            for try await success in group where success { count += 1 }
+            return count
+        }
+        #expect(accepted == 100)
+        #expect(try await registry.operation(id: expired).status == .expired)
+        #expect(try await registry.operation(id: executing).status == .executing)
+        #expect(await registry.pendingOperations().count == 100)
+    }
+
     @Test func sameIdempotencyKeyReturnsSameOperationAndRejectsDifferentPayload() async throws {
         let registry = MCPProposalRegistry()
         let credentialID = UUID()

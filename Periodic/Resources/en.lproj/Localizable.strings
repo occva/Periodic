@@ -814,6 +814,7 @@
 /* Settings and MCP */
 "本机 MCP 服务" = "Local MCP Service";
 "启用 MCP 服务" = "Enable MCP Service";
+"%d 项权限" = "%d permissions";
 "地址" = "Address";
 "MCP 地址已复制。" = "MCP address copied.";
 "点击复制地址" = "Click to copy address";

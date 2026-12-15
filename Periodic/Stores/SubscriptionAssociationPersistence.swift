@@ -12,8 +12,12 @@ struct SubscriptionAssociationPersistence {
 
     let context: ModelContext
 
-    func loadCurrentPlans() throws -> CurrentLoadResult {
-        let records = try context.fetch(FetchDescriptor<SubscriptionAssociationRecord>())
+    func loadCurrentPlans(for subscriptionID: UUID? = nil) throws -> CurrentLoadResult {
+        var descriptor = FetchDescriptor<SubscriptionAssociationRecord>()
+        if let subscriptionID {
+            descriptor.predicate = #Predicate { $0.subscriptionID == subscriptionID }
+        }
+        let records = try context.fetch(descriptor)
         var plans: [UUID: SubscriptionAssociationPlan] = [:]
         var labels: [UUID: String] = [:]
         var urls: [UUID: SubscriptionManagementURL] = [:]
@@ -37,7 +41,7 @@ struct SubscriptionAssociationPersistence {
                         SubscriptionAssociationPlan.self,
                         from: record.planData
                     )
-                    try plan.validate()
+                    try plan.validate(parentID: record.subscriptionID)
                     plans[record.subscriptionID] = plan
                 }
             } catch {
@@ -61,7 +65,7 @@ struct SubscriptionAssociationPersistence {
     ) throws {
         let planData: Data
         if let plan {
-            try plan.validate()
+            try plan.validate(parentID: subscriptionID)
             planData = try JSONEncoder().encode(plan)
         } else {
             planData = Data()

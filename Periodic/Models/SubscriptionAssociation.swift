@@ -42,8 +42,11 @@ struct SubscriptionAssociationPlan: Codable, Hashable, Sendable {
         self.childSubscriptionIDs = childSubscriptionIDs
     }
 
-    func validate() throws {
+    func validate(parentID: UUID) throws {
         try Self.validate(childSubscriptionIDs)
+        guard !childSubscriptionIDs.contains(parentID) else {
+            throw SubscriptionAssociationError.invalidAssociation
+        }
     }
 
     private static func validate(_ childSubscriptionIDs: [UUID]) throws {
@@ -66,9 +69,8 @@ enum SubscriptionAssociationGraph {
 
         var allChildIDs = Set<UUID>()
         for (parentID, plan) in plansByParentID {
-            try plan.validate()
-            guard !plan.childSubscriptionIDs.contains(parentID),
-                  plan.childSubscriptionIDs.allSatisfy(knownSubscriptionIDs.contains) else {
+            try plan.validate(parentID: parentID)
+            guard plan.childSubscriptionIDs.allSatisfy(knownSubscriptionIDs.contains) else {
                 throw SubscriptionAssociationError.invalidAssociation
             }
             for childID in plan.childSubscriptionIDs {

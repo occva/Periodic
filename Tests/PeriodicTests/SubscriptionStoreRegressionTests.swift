@@ -58,6 +58,37 @@ struct SubscriptionStoreRegressionTests {
         #expect(try persistedState(fixture.container) == before)
     }
 
+    @Test func periodSnapshotMustBelongToBothPeriodAndSubscription() async throws {
+        let fixture = try makeFixture()
+        let context = fixture.container.mainContext
+        let owner = UUID()
+        let other = UUID()
+        let damaged = makePeriod(subscriptionID: owner)
+        let missingID = makePeriod(subscriptionID: owner, startDay: 20_050)
+        context.insert(SubscriptionPeriodRecord(input: missingID))
+        let snapshot = SubscriptionSharingRecord(subscriptionID: owner, periodID: nil, planData: Data())
+        snapshot.ownerKey = "period:" + missingID.id.uuidString.lowercased()
+        context.insert(snapshot)
+        let valid = makePeriod(subscriptionID: owner, startDay: 20_100)
+        let plan = sharingPlan()
+        for period in [damaged, valid] {
+            context.insert(SubscriptionPeriodRecord(input: period))
+            context.insert(SubscriptionSharingRecord(
+                subscriptionID: period.id == damaged.id ? other : owner,
+                periodID: period.id, planData: try JSONEncoder().encode(plan)
+            ))
+        }
+        try context.save()
+        for scope in [SubscriptionHistoryScope.all, .subscription(owner), .records([valid.id, damaged.id, missingID.id])] {
+            let page = try await fixture.store.loadPeriods(in: scope, hasPayment: nil)
+            #expect(page.invalidRecordIDs == [damaged.id, missingID.id])
+            #expect(page.items.map(\.id) == [valid.id])
+            #expect(page.items.first?.sharing == plan)
+        }
+        let unrelated = try await fixture.store.loadPeriods(for: other)
+        #expect(unrelated.items.isEmpty && unrelated.invalidRecordCount == 0)
+    }
+
     @Test(arguments: [false, true])
     func paymentLoadsReportCorruptionAndPreserveOrderingAndAttachments(includesValidRecords: Bool) async throws {
         let fixture = try makeFixture()

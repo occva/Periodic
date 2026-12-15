@@ -306,6 +306,20 @@ struct SubscriptionAnalyticsTests {
         #expect(reminders.filter { $0.remainingDayCount(relativeTo: anchor) == 0 }.map(\.id) == [dueToday.id])
     }
 
+    @Test func renewalEligibilityDoesNotRequireRepresentableRemainingDays() {
+        let past = LocalDate(dayNumber: Int.min + 1)
+        let inactive = makeListItem(makeInput(name: "Inactive", expiry: past, managementState: .inactive))
+        let manual = makeListItem(makeInput(name: "Manual", expiry: past))
+        let automatic = makeListItem(makeInput(name: "Automatic", expiry: past, automaticallyRenews: true))
+        let analytics = SubscriptionAnalytics(items: [inactive, manual, automatic], referenceDate: anchor)
+        #expect(analytics.automaticRenewalDueItems == [automatic])
+        #expect(automatic.remainingDayCount(relativeTo: anchor) == nil)
+        let future = makeListItem(makeInput(name: "Future", expiry: LocalDate(dayNumber: .max), automaticallyRenews: true))
+        let beforeEpoch = LocalDate(dayNumber: -1)
+        #expect(!future.isPendingAutomaticRenewal(relativeTo: beforeEpoch))
+        #expect(future.remainingDayCount(relativeTo: beforeEpoch) == nil)
+    }
+
     @Test func automaticRenewalDueTodayAppearsOnceThenRemainsPending() {
         let renewal = makeListItem(makeInput(name: "自动续费", expiry: anchor, automaticallyRenews: true))
         let manual = makeListItem(makeInput(name: "手动续费", expiry: anchor, reminderEnabled: false))
@@ -614,9 +628,7 @@ struct SubscriptionAnalyticsTests {
             category: category,
             managementState: managementState,
             billingKind: billingKind,
-            periodStart: billingKind == .recurring
-                ? expiry.map { LocalDate(dayNumber: $0.dayNumber - 29) }
-                : nil,
+            periodStart: billingKind == .recurring ? expiry?.addingDays(-29) : nil,
             expiry: expiry,
             cycleMonths: billingKind == .recurring ? 1 : nil,
             money: Money(minorUnits: 1_000, currency: currency),

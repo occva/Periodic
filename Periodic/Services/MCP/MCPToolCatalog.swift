@@ -96,14 +96,22 @@ enum MCPToolCatalog {
         case .searchSubscriptions:
             object([
                 "query": string,
+                "noteQuery": string,
                 "managementStates": array(string),
                 "billingKinds": array(enumString(["recurring", "lifetime"])),
                 "categories": array(string),
+                "currencies": currencies,
+                "hasSharing": boolean,
+                "automaticallyRenews": boolean,
+                "reminderEnabled": boolean,
+                "isPendingRenewal": boolean,
+                "expiryStatuses": array(enumString(MCPSearchSubscriptionsInput.ExpiryStatus.allCases.map(\.rawValue))),
+                "minRemainingDays": integer,
+                "maxRemainingDays": integer,
+                "referenceDate": date,
                 "sort": enumString(["updatedAt", "name", "expiry"]),
-                "direction": enumString(["ascending", "descending"]),
-                "pageSize": integer(minimum: 1, maximum: 100),
-                "cursor": string
-            ])
+                "direction": enumString(["ascending", "descending"])
+            ].merging(pageFields) { current, _ in current })
         case .getSubscription:
             object(["subscriptionID": uuid], required: ["subscriptionID"])
         case .getUpcoming:
@@ -117,17 +125,51 @@ enum MCPToolCatalog {
                 "baseCurrency": string,
                 "ratePolicy": enumString(["cachedOnly", "refreshIfNeeded"])
             ])
-        case .listPeriods, .listPayments:
-            object(
-                ["subscriptionID": uuid].merging(pageFields) { current, _ in current },
-                required: ["subscriptionID"]
-            )
+        case .listPeriods:
+            object([
+                "subscriptionID": uuid,
+                "startFrom": date,
+                "startTo": date,
+                "endFrom": date,
+                "endTo": date,
+                "billingKinds": array(enumString(BillingKind.allCases.map(\.rawValue))),
+                "cycleMonths": array(integer(minimum: 1)),
+                "sources": array(enumString(SubscriptionPeriodSource.allCases.map(\.rawValue))),
+                "hasPayment": boolean,
+                "isCurrent": boolean,
+                "referenceDate": date,
+                "sort": enumString(MCPPeriodListInput.Sort.allCases.map(\.rawValue)),
+                "direction": enumString(MCPHistoryDirection.allCases.map(\.rawValue))
+            ].merging(pageFields) { current, _ in current })
+        case .listPayments:
+            object([
+                "subscriptionID": uuid,
+                "query": string,
+                "categories": array(enumString(ServiceCategory.allCases.map(\.rawValue))),
+                "paymentDateFrom": date,
+                "paymentDateTo": date,
+                "currencies": currencies,
+                "minAmount": amount,
+                "maxAmount": amount,
+                "kinds": array(enumString(SubscriptionPaymentKind.allCases.map(\.rawValue))),
+                "noteQuery": string,
+                "hasAttachments": boolean,
+                "hasPeriod": boolean,
+                "sort": enumString(MCPPaymentListInput.Sort.allCases.map(\.rawValue)),
+                "direction": enumString(MCPHistoryDirection.allCases.map(\.rawValue))
+            ].merging(pageFields) { current, _ in current })
         case .getPeriod, .getPayment:
             object(["subscriptionID": uuid, "id": uuid], required: ["subscriptionID", "id"])
         case .listTemplates:
             object([
                 "query": string,
-                "source": enumString(["all", "builtin", "user"])
+                "source": enumString(TemplateSource.allCases.map(\.rawValue)),
+                "categories": array(enumString(ServiceCategory.allCases.map(\.rawValue))),
+                "customCategoryIDs": array(uuid),
+                "billingKinds": array(enumString(BillingKind.allCases.map(\.rawValue))),
+                "cycleMonths": array(integer(minimum: 1)),
+                "currencies": currencies,
+                "hasPrice": boolean
             ].merging(pageFields) { current, _ in current })
         case .getTemplate:
             object(["key": string], required: ["key"])
@@ -391,6 +433,7 @@ enum MCPToolCatalog {
             .capitalized
     }
 
+    private static let currencies = array(.object(["type": "string", "pattern": "^[A-Za-z]{3}$"]))
     private static let string: Value = .object(["type": "string"])
     private static let boolean: Value = .object(["type": "boolean"])
     private static let integer: Value = .object(["type": "integer"])

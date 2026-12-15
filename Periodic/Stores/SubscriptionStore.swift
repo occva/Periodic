@@ -58,28 +58,32 @@ actor SubscriptionStore: ModelActor {
         return result.subscriptions
     }
 
-    func loadSubscriptions() throws -> SubscriptionLoadResult {
-        let descriptor = FetchDescriptor<SubscriptionRecord>(
+    func loadSubscriptions(id: UUID? = nil) throws -> SubscriptionLoadResult {
+        var descriptor = FetchDescriptor<SubscriptionRecord>(
             sortBy: [SortDescriptor(\.createdAt, order: .forward)]
         )
+        if let id { descriptor.predicate = #Predicate { $0.id == id } }
         let records = try modelContext.fetch(descriptor)
         let knownSubscriptionIDs = Set(records.map(\.id))
-        let sharingResult = try sharingPersistence.loadCurrentPlans()
-        let associationResult = try associationPersistence.loadCurrentPlans()
+        let sharingResult = try sharingPersistence.loadCurrentPlans(for: id)
+        let associationResult = try associationPersistence.loadCurrentPlans(for: id)
         var invalidAssociationIDs = associationResult.invalidSubscriptionIDs
         let orphanAssociationIDs = associationResult.recordSubscriptionIDs
             .subtracting(knownSubscriptionIDs)
         invalidAssociationIDs.formUnion(orphanAssociationIDs)
-        do {
-            try SubscriptionAssociationGraph.validate(
-                plansByParentID: associationResult.plansBySubscriptionID,
-                knownSubscriptionIDs: knownSubscriptionIDs
-            )
-        } catch {
-            invalidAssociationIDs.formUnion(associationResult.plansBySubscriptionID.keys)
-            invalidAssociationIDs.formUnion(
-                associationResult.plansBySubscriptionID.values.flatMap(\.childSubscriptionIDs)
-            )
+        // Only a complete set of subscriptions can establish graph-wide invariants.
+        if id == nil {
+            do {
+                try SubscriptionAssociationGraph.validate(
+                    plansByParentID: associationResult.plansBySubscriptionID,
+                    knownSubscriptionIDs: knownSubscriptionIDs
+                )
+            } catch {
+                invalidAssociationIDs.formUnion(associationResult.plansBySubscriptionID.keys)
+                invalidAssociationIDs.formUnion(
+                    associationResult.plansBySubscriptionID.values.flatMap(\.childSubscriptionIDs)
+                )
+            }
         }
         var subscriptions: [SubscriptionDTO] = []
         var invalidRecordCount = orphanAssociationIDs.count
@@ -202,89 +206,79 @@ actor SubscriptionStore: ModelActor {
 
 
     func fetchPeriods(for subscriptionID: UUID) throws -> [SubscriptionPeriodDTO] {
-        let loaded = try readPeriods(for: subscriptionID)
+        let loaded = try readPeriods(in: .subscription(subscriptionID))
         if loaded.result.items.isEmpty, let error = loaded.firstError { throw error }
         return loaded.result.items
     }
 
     func loadPeriods(for subscriptionID: UUID) throws -> SubscriptionHistoryLoadResult<SubscriptionPeriodDTO> {
-        try readPeriods(for: subscriptionID).result
+        try readPeriods(in: .subscription(subscriptionID)).result
     }
 
-    private func readPeriods(for subscriptionID: UUID) throws -> (
-        result: SubscriptionHistoryLoadResult<SubscriptionPeriodDTO>, firstError: (any Error)?
-    ) {
-        let descriptor = FetchDescriptor<SubscriptionPeriodRecord>(
-            predicate: #Predicate { $0.subscriptionID == subscriptionID },
-            sortBy: [
-                SortDescriptor(\.startDay, order: .forward),
-                SortDescriptor(\.createdAt, order: .forward),
-            ]
-        )
-        let records = try modelContext.fetch(descriptor)
-        let sharingResult = try sharingPersistence.loadPeriodPlans(for: subscriptionID)
-        var periods: [SubscriptionPeriodDTO] = []
-        var invalidRecordIDs: Set<UUID> = []
-        var firstConversionError: (any Error)?
-        for record in records {
-            do {
-                guard !sharingResult.invalidPeriodIDs.contains(record.id) else {
-                    throw SubscriptionSharingError.invalidStoredPlan
-                }
-                periods.append(try makePeriodDTO(record, sharingPlans: sharingResult.plansByOwnerKey))
-            } catch {
-                invalidRecordIDs.insert(record.id)
-                firstConversionError = firstConversionError ?? error
+    func loadPeriods(
+        in scope: SubscriptionHistoryScope, hasPayment: Bool?
+    ) throws -> SubscriptionHistoryLoadResult<SubscriptionPeriodDTO> {
+        let result = try readPeriods(in: scope, sortBy: []).result
+        guard let hasPayment, !result.items.isEmpty else { return result }
+
+        // A payment's coverage snapshot can survive unlinking. Only the explicit link counts.
+        struct Link: Hashable {
+            let subscriptionID: UUID
+            let periodID: UUID
+        }
+        var descriptor = FetchDescriptor<SubscriptionPaymentRecord>(predicate: #Predicate { $0.periodRecordID != nil })
+        if case .subscription(let subscriptionID) = scope {
+            descriptor.predicate = #Predicate { $0.subscriptionID == subscriptionID && $0.periodRecordID != nil }
+        }
+        descriptor.propertiesToFetch = [\.subscriptionID, \.periodRecordID]
+        var links = Set<Link>()
+        for payment in try modelContext.fetch(descriptor) {
+            if let periodID = payment.periodRecordID {
+                links.insert(Link(subscriptionID: payment.subscriptionID, periodID: periodID))
             }
         }
-        if firstConversionError != nil {
-            AppLog.persistence.warning("Skipped invalid subscription period records while loading")
-        }
-        return (
-            SubscriptionHistoryLoadResult(items: periods, invalidRecordIDs: invalidRecordIDs),
-            firstConversionError
+        return SubscriptionHistoryLoadResult(
+            items: result.items.filter {
+                links.contains(Link(subscriptionID: $0.subscriptionID, periodID: $0.id)) == hasPayment
+            },
+            invalidRecordIDs: result.invalidRecordIDs
         )
+    }
+
+    private func readPeriods(
+        in scope: SubscriptionHistoryScope,
+        sortBy: [SortDescriptor<SubscriptionPeriodRecord>] = [SortDescriptor(\.startDay), SortDescriptor(\.createdAt)]
+    ) throws -> (result: SubscriptionHistoryLoadResult<SubscriptionPeriodDTO>, firstError: (any Error)?) {
+        var descriptor = FetchDescriptor<SubscriptionPeriodRecord>(sortBy: sortBy)
+        switch scope {
+        case .all: break
+        case .subscription(let id): descriptor.predicate = #Predicate { $0.subscriptionID == id }
+        case .records(let ids): descriptor.predicate = #Predicate { ids.contains($0.id) }
+        }
+        let records = try modelContext.fetch(descriptor)
+        let sharingResult = try sharingPersistence.loadPeriodPlans(for: records, scoped: descriptor.predicate != nil)
+        return convertHistory(records) { record in
+            try makePeriodDTO(record, sharing: sharingResult.plan(for: record))
+        }
     }
 
     func fetchPayments(for subscriptionID: UUID) throws -> [SubscriptionPaymentDTO] {
-        let loaded = try readPayments(for: subscriptionID)
+        let loaded = try readPayments(in: .subscription(subscriptionID))
         if loaded.result.items.isEmpty, let error = loaded.firstError { throw error }
         return loaded.result.items
     }
 
     func loadPayments(for subscriptionID: UUID) throws -> SubscriptionHistoryLoadResult<SubscriptionPaymentDTO> {
-        try readPayments(for: subscriptionID).result
-    }
-    func loadAllPayments() throws -> SubscriptionHistoryLoadResult<SubscriptionPaymentDTO> {
-        let descriptor = FetchDescriptor<SubscriptionPaymentRecord>(
-            sortBy: [
-                SortDescriptor(\.paymentDay, order: .reverse),
-                SortDescriptor(\.createdAt, order: .reverse),
-            ]
-        )
-        let records = try modelContext.fetch(descriptor)
-        let attachmentReferences = try paymentAttachmentReferencesByPaymentID(
-            paymentIDs: Set(records.map(\.id))
-        )
-        var payments: [SubscriptionPaymentDTO] = []
-        payments.reserveCapacity(records.count)
-        var invalidRecordIDs: Set<UUID> = []
-        for record in records {
-            do {
-                payments.append(try makePaymentDTO(
-                    record,
-                    attachmentReferences: attachmentReferences[record.id] ?? []
-                ))
-            } catch {
-                invalidRecordIDs.insert(record.id)
-            }
-        }
-        return SubscriptionHistoryLoadResult(
-            items: payments,
-            invalidRecordIDs: invalidRecordIDs
-        )
+        try readPayments(in: .subscription(subscriptionID)).result
     }
 
+    func loadAllPayments() throws -> SubscriptionHistoryLoadResult<SubscriptionPaymentDTO> {
+        try readPayments(in: .all).result
+    }
+
+    func loadPayments(in scope: SubscriptionHistoryScope) throws -> SubscriptionHistoryLoadResult<SubscriptionPaymentDTO> {
+        try readPayments(in: scope, sortBy: []).result
+    }
 
     func loadPaymentActivities() throws -> SubscriptionHistoryLoadResult<SubscriptionPaymentActivityDTO> {
         let descriptor = FetchDescriptor<SubscriptionPaymentRecord>(
@@ -302,73 +296,63 @@ actor SubscriptionStore: ModelActor {
         let legacyPaymentIDs = Set(try modelContext.fetch(
             FetchDescriptor<SubscriptionPaymentAttachmentRecord>()
         ).map(\.paymentID))
-        var payments: [SubscriptionPaymentActivityDTO] = []
-        payments.reserveCapacity(records.count)
-        var invalidRecordIDs: Set<UUID> = []
-        for record in records {
-            do {
-                let kind = try paymentKind(record)
-                let currency = try paymentCurrency(record)
-                payments.append(SubscriptionPaymentActivityDTO(
-                    id: record.id,
-                    subscriptionID: record.subscriptionID,
-                    kind: kind,
-                    paymentDate: LocalDate(dayNumber: record.paymentDay),
-                    money: Money(minorUnits: record.amountMinor, currency: currency),
-                    periodStart: record.periodStartDay.map(LocalDate.init(dayNumber:)),
-                    periodEnd: record.periodEndDay.map(LocalDate.init(dayNumber:)),
-                    note: record.note,
-                    attachmentCount: currentCounts[record.id] ?? (legacyPaymentIDs.contains(record.id) ? 1 : 0),
-                    createdAt: record.createdAt
-                ))
-            } catch {
-                invalidRecordIDs.insert(record.id)
-            }
-        }
-        if !invalidRecordIDs.isEmpty {
-            AppLog.persistence.warning("Skipped invalid subscription payment records while loading activity")
-        }
-        return SubscriptionHistoryLoadResult(
-            items: payments,
-            invalidRecordIDs: invalidRecordIDs
-        )
+        return convertHistory(records) { record in
+            SubscriptionPaymentActivityDTO(
+                id: record.id,
+                subscriptionID: record.subscriptionID,
+                kind: try paymentKind(record),
+                paymentDate: LocalDate(dayNumber: record.paymentDay),
+                money: Money(minorUnits: record.amountMinor, currency: try paymentCurrency(record)),
+                periodStart: record.periodStartDay.map(LocalDate.init(dayNumber:)),
+                periodEnd: record.periodEndDay.map(LocalDate.init(dayNumber:)),
+                note: record.note,
+                attachmentCount: currentCounts[record.id] ?? (legacyPaymentIDs.contains(record.id) ? 1 : 0),
+                createdAt: record.createdAt
+            )
+        }.result
     }
 
-    private func readPayments(for subscriptionID: UUID) throws -> (
-        result: SubscriptionHistoryLoadResult<SubscriptionPaymentDTO>, firstError: (any Error)?
-    ) {
-        let descriptor = FetchDescriptor<SubscriptionPaymentRecord>(
-            predicate: #Predicate { $0.subscriptionID == subscriptionID },
-            sortBy: [
-                SortDescriptor(\.paymentDay, order: .reverse),
-                SortDescriptor(\.createdAt, order: .reverse),
-            ]
-        )
+    private func readPayments(
+        in scope: SubscriptionHistoryScope,
+        sortBy: [SortDescriptor<SubscriptionPaymentRecord>] = [
+            SortDescriptor(\.paymentDay, order: .reverse), SortDescriptor(\.createdAt, order: .reverse)
+        ]
+    ) throws -> (result: SubscriptionHistoryLoadResult<SubscriptionPaymentDTO>, firstError: (any Error)?) {
+        var descriptor = FetchDescriptor<SubscriptionPaymentRecord>(sortBy: sortBy)
+        switch scope {
+        case .all: break
+        case .subscription(let id): descriptor.predicate = #Predicate { $0.subscriptionID == id }
+        case .records(let ids): descriptor.predicate = #Predicate { ids.contains($0.id) }
+        }
         let records = try modelContext.fetch(descriptor)
         let attachmentReferences = try paymentAttachmentReferencesByPaymentID(
-            paymentIDs: Set(records.map(\.id))
+            paymentIDs: descriptor.predicate == nil ? nil : records.map(\.id)
         )
-        var payments: [SubscriptionPaymentDTO] = []
-        var invalidRecordIDs: Set<UUID> = []
-        var firstConversionError: (any Error)?
+        return convertHistory(records) { record in
+            try makePaymentDTO(record, attachmentReferences: attachmentReferences[record.id] ?? [])
+        }
+    }
+
+    // Lists report unreadable IDs. Detail views need the underlying error if no row survived.
+    private func convertHistory<Record: Identifiable, Item: Sendable>(
+        _ records: [Record], convert: (Record) throws -> Item
+    ) -> (result: SubscriptionHistoryLoadResult<Item>, firstError: (any Error)?) where Record.ID == UUID {
+        var items: [Item] = []
+        items.reserveCapacity(records.count)
+        var invalidIDs: Set<UUID> = []
+        var firstError: (any Error)?
         for record in records {
             do {
-                payments.append(try makePaymentDTO(
-                    record,
-                    attachmentReferences: attachmentReferences[record.id] ?? []
-                ))
+                items.append(try convert(record))
             } catch {
-                invalidRecordIDs.insert(record.id)
-                firstConversionError = firstConversionError ?? error
+                invalidIDs.insert(record.id)
+                firstError = firstError ?? error
             }
         }
-        if firstConversionError != nil {
-            AppLog.persistence.warning("Skipped invalid subscription payment records while loading")
+        if !invalidIDs.isEmpty {
+            AppLog.persistence.warning("Skipped \(invalidIDs.count) invalid \(String(describing: Record.self), privacy: .public) records")
         }
-        return (
-            SubscriptionHistoryLoadResult(items: payments, invalidRecordIDs: invalidRecordIDs),
-            firstConversionError
-        )
+        return (SubscriptionHistoryLoadResult(items: items, invalidRecordIDs: invalidIDs), firstError)
     }
 
     func fetchDetail(for subscriptionID: UUID) throws -> SubscriptionDetailSnapshot {
@@ -1081,16 +1065,8 @@ actor SubscriptionStore: ModelActor {
 
     private func makePeriodDTO(
         _ record: SubscriptionPeriodRecord,
-        sharingPlans: [String: SubscriptionSharingPlan]? = nil
+        sharing: SubscriptionSharingPlan?
     ) throws -> SubscriptionPeriodDTO {
-        let sharing: SubscriptionSharingPlan?
-        if let sharingPlans {
-            let key = SubscriptionSharingRecord.key(subscriptionID: record.subscriptionID, periodID: record.id)
-            sharing = sharingPlans[key]
-        } else {
-            sharing = try sharingPersistence.plan(subscriptionID: record.subscriptionID, periodID: record.id)
-        }
-
         guard let billingKind = BillingKind(rawValue: record.billingKindRaw) else {
             throw StoreError.invalidStoredValue("period.billingKindRaw")
         }
@@ -1179,27 +1155,21 @@ actor SubscriptionStore: ModelActor {
     }
 
     private func paymentAttachmentReferencesByPaymentID(
-        paymentIDs: Set<UUID>
+        paymentIDs: [UUID]?
     ) throws -> [UUID: [String]] {
-        guard !paymentIDs.isEmpty else { return [:] }
-        let paymentIDs = Array(paymentIDs)
-        let current = Dictionary(
-            grouping: try modelContext.fetch(
-                FetchDescriptor<SubscriptionPaymentAttachmentItemRecord>(
-                    predicate: #Predicate { paymentIDs.contains($0.paymentID) }
-                )
-            ),
-            by: \.paymentID
-        ).mapValues { records in
+        var currentDescriptor = FetchDescriptor<SubscriptionPaymentAttachmentItemRecord>()
+        var legacyDescriptor = FetchDescriptor<SubscriptionPaymentAttachmentRecord>()
+        if let paymentIDs {
+            guard !paymentIDs.isEmpty else { return [:] }
+            currentDescriptor.predicate = #Predicate { paymentIDs.contains($0.paymentID) }
+            legacyDescriptor.predicate = #Predicate { paymentIDs.contains($0.paymentID) }
+        }
+        let current = Dictionary(grouping: try modelContext.fetch(currentDescriptor), by: \.paymentID).mapValues { records in
             records.sorted {
                 ($0.sortOrder, $0.id.uuidString) < ($1.sortOrder, $1.id.uuidString)
             }.map(\.reference)
         }
-        let legacy = try modelContext.fetch(
-            FetchDescriptor<SubscriptionPaymentAttachmentRecord>(
-                predicate: #Predicate { paymentIDs.contains($0.paymentID) }
-            )
-        )
+        let legacy = try modelContext.fetch(legacyDescriptor)
         return legacy.reduce(into: current) { result, record in
             if result[record.paymentID] == nil {
                 result[record.paymentID] = [record.reference]

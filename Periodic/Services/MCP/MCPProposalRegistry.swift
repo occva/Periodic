@@ -8,12 +8,14 @@ actor MCPProposalRegistry {
 
     enum RegistryError: LocalizedError {
         case idempotencyKeyReused
+        case queueFull
         case operationNotFound
         case invalidTransition
 
         var errorDescription: String? {
             switch self {
             case .idempotencyKeyReused: "幂等键已用于不同请求。"
+            case .queueFull: "MCP 待确认提案已达上限，请在 Periodic 中处理待确认项或等待提案过期后重试。"
             case .operationNotFound: "MCP 操作不存在。"
             case .invalidTransition: "MCP 操作状态不允许此操作。"
             }
@@ -27,6 +29,7 @@ actor MCPProposalRegistry {
         var receiptRetentionDeadline: Date
     }
 
+    private static let pendingLimit = 100
     private var entries: [UUID: Entry] = [:]
 
     func existingOperation(
@@ -36,14 +39,12 @@ actor MCPProposalRegistry {
         payloadDigest: String
     ) throws -> MCPMutationOperation? {
         purgeExpiredReceipts()
-        guard var entry = entries.values.first(where: {
+        guard let entry = entries.values.first(where: {
             $0.operation.credentialID == credentialID
                 && $0.operation.toolName == tool
                 && $0.operation.idempotencyKey == idempotencyKey
         }) else { return nil }
         guard entry.payloadDigest == payloadDigest else { throw RegistryError.idempotencyKeyReused }
-        expireIfNeeded(&entry)
-        entries[entry.operation.id] = entry
         return entry.operation
     }
 
@@ -66,6 +67,11 @@ actor MCPProposalRegistry {
             idempotencyKey: idempotencyKey,
             payloadDigest: payloadDigest
         ) else {
+            // Check after idempotency lookup and in the same actor turn as insertion.
+            if entries.count >= Self.pendingLimit,
+               entries.values.count(where: { $0.operation.status == .awaitingUserConfirmation }) >= Self.pendingLimit {
+                throw RegistryError.queueFull
+            }
             let now = Date.now
             let operation = MCPMutationOperation(
                 id: UUID(),
@@ -99,12 +105,10 @@ actor MCPProposalRegistry {
 
     func operation(id: UUID, credentialID: UUID? = nil) throws -> MCPMutationOperation {
         purgeExpiredReceipts()
-        guard var entry = entries[id],
+        guard let entry = entries[id],
               credentialID == nil || entry.operation.credentialID == credentialID else {
             throw RegistryError.operationNotFound
         }
-        expireIfNeeded(&entry)
-        entries[id] = entry
         return entry.operation
     }
 
@@ -116,13 +120,7 @@ actor MCPProposalRegistry {
 
     func pendingOperations() -> [MCPMutationOperation] {
         purgeExpiredReceipts()
-        let ids = Array(entries.keys)
-        for id in ids {
-            guard var entry = entries[id] else { continue }
-            expireIfNeeded(&entry)
-            entries[id] = entry
-        }
-        return entries.values.map(\.operation)
+        return entries.values.lazy.map(\.operation)
             .filter { $0.status == .awaitingUserConfirmation }
             .sorted { $0.createdAt < $1.createdAt }
     }
@@ -246,10 +244,16 @@ actor MCPProposalRegistry {
         entry.receiptRetentionDeadline = Date.now.addingTimeInterval(10 * 60)
     }
 
+    // Refresh pending states before both admission and listing, even when the approval window is closed.
     private func purgeExpiredReceipts() {
         let now = Date.now
-        entries = entries.filter { _, entry in
-            !entry.operation.status.isTerminal || entry.receiptRetentionDeadline > now
+        for (id, var entry) in entries {
+            if entry.operation.status == .awaitingUserConfirmation, entry.operation.expiresAt <= now {
+                expireIfNeeded(&entry)
+                entries[id] = entry
+            } else if entry.operation.status.isTerminal, entry.receiptRetentionDeadline <= now {
+                entries.removeValue(forKey: id)
+            }
         }
     }
 

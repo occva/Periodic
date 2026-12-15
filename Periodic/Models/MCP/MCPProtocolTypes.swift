@@ -72,8 +72,9 @@ struct MCPProtocolRequest: Decodable, Sendable {
         return value
     }
 
-    var arguments: [String: MCPJSONValue] {
-        guard case .object(let value)? = params?["arguments"] else { return [:] }
+    var arguments: [String: MCPJSONValue]? {
+        guard let arguments = params?["arguments"] else { return [:] }
+        guard case .object(let value) = arguments else { return nil }
         return value
     }
 }

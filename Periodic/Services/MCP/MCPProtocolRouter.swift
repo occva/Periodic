@@ -46,12 +46,7 @@ final class MCPProtocolRouter {
             return MCPProtocolResponse(status: 202)
         }
 
-        let isProposal = request.method == "tools/call"
-            && (request.toolName?.hasPrefix("periodic_prepare_") == true)
-        if let rejection = await limiter.acquire(
-            credentialID: context.credential.id,
-            isProposal: isProposal
-        ) {
+        if let rejection = await limiter.acquire(credentialID: context.credential.id) {
             return errorResponse(
                 id: identifier,
                 status: 429,
@@ -61,7 +56,7 @@ final class MCPProtocolRouter {
                     "code": .string(MCPBusinessErrorCode.rateLimited.rawValue),
                     "retryAfterMilliseconds": .int(rejection.retryAfterMilliseconds)
                 ]),
-                headers: ["Retry-After": String(max(1, rejection.retryAfterMilliseconds / 1_000))]
+                headers: ["Retry-After": String((rejection.retryAfterMilliseconds + 999) / 1_000)]
             )
         }
 
@@ -134,10 +129,13 @@ final class MCPProtocolRouter {
         guard let rawName = request.toolName, let name = MCPToolName(rawValue: rawName) else {
             return errorResponse(id: id, status: 400, code: -32602, message: "Unknown tool name")
         }
+        guard let arguments = request.arguments else {
+            return errorResponse(id: id, status: 400, code: -32602, message: "Tool arguments must be an object")
+        }
         do {
             let output = try await tools.call(
                 tool: name,
-                arguments: request.arguments,
+                arguments: arguments,
                 context: context,
                 bearerToken: bearerToken
             )

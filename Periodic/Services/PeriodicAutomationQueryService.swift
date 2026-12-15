@@ -70,11 +70,11 @@ final class PeriodicAutomationQueryService {
         return try await store.revision()
     }
 
-    func subscriptions() async throws -> AutomationSubscriptionLoadResult {
+    func subscriptions(id: UUID? = nil) async throws -> AutomationSubscriptionLoadResult {
         guard let store = services.subscriptionStore else {
             throw AutomationServiceError.storeUnavailable
         }
-        let result = try await store.loadSubscriptions()
+        let result = try await store.loadSubscriptions(id: id)
         return AutomationSubscriptionLoadResult(
             subscriptions: result.subscriptions,
             invalidRecordCount: result.invalidRecordCount
@@ -112,11 +112,13 @@ final class PeriodicAutomationQueryService {
         return try await store.fetchPeriods(for: subscriptionID)
     }
 
-    func loadPeriods(subscriptionID: UUID) async throws -> SubscriptionHistoryLoadResult<SubscriptionPeriodDTO> {
+    func loadPeriods(
+        in scope: SubscriptionHistoryScope, hasPayment: Bool? = nil
+    ) async throws -> SubscriptionHistoryLoadResult<SubscriptionPeriodDTO> {
         guard let store = services.subscriptionStore else {
             throw AutomationServiceError.storeUnavailable
         }
-        return try await store.loadPeriods(for: subscriptionID)
+        return try await store.loadPeriods(in: scope, hasPayment: hasPayment)
     }
 
     func payments(subscriptionID: UUID) async throws -> [SubscriptionPaymentDTO] {
@@ -126,11 +128,11 @@ final class PeriodicAutomationQueryService {
         return try await store.fetchPayments(for: subscriptionID)
     }
 
-    func loadPayments(subscriptionID: UUID) async throws -> SubscriptionHistoryLoadResult<SubscriptionPaymentDTO> {
+    func loadPayments(in scope: SubscriptionHistoryScope) async throws -> SubscriptionHistoryLoadResult<SubscriptionPaymentDTO> {
         guard let store = services.subscriptionStore else {
             throw AutomationServiceError.storeUnavailable
         }
-        return try await store.loadPayments(for: subscriptionID)
+        return try await store.loadPayments(in: scope)
     }
 
     func paymentActivities() async throws -> SubscriptionHistoryLoadResult<SubscriptionPaymentActivityDTO> {

@@ -61,7 +61,7 @@ final class MCPToolCallService {
             let input: MCPOverviewInput = try decode(arguments)
             value = try await encoded(services.mcpQueries.overview(input, context: context))
         case .listPeriods:
-            let input: MCPSubscriptionListInput = try decode(arguments)
+            let input: MCPPeriodListInput = try decode(arguments)
             value = try await encoded(services.mcpQueries.periods(input, context: context))
         case .getPeriod:
             let input: MCPSubscriptionChildIDInput = try decode(arguments)
@@ -71,7 +71,7 @@ final class MCPToolCallService {
                 context: context
             ))
         case .listPayments:
-            let input: MCPSubscriptionListInput = try decode(arguments)
+            let input: MCPPaymentListInput = try decode(arguments)
             value = try await encoded(services.mcpQueries.payments(input, context: context))
         case .getPayment:
             let input: MCPSubscriptionChildIDInput = try decode(arguments)

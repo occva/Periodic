@@ -264,10 +264,11 @@ MCPProtocolRouter / ToolCatalog / Authorization
 ### 8.7 资源限制
 
 - 共享 token 最多 4 个并发请求；所有 agent 合计使用同一配额。
-- 每分钟最多 60 个请求；写提案最多每 10 分钟 20 个。
+- 同一共享凭据在任意连续 60 秒内最多发起 120 个请求，读取和写提案共用额度。因频率或并发超限被拒绝的请求不消耗额度。
+- 所有客户端共享 100 个待确认名额。提案进入执行、被拒绝、发生冲突或过期即释放名额。队列满时，新提案返回 `PROPOSAL_QUEUE_FULL`，该次请求仍计入总额度。原样重试仍可取得已有提案或回执，查询不受队列容量影响。
 - HTTP 层最多保留 32 条连接；读取完整请求和发送响应各限 15 秒。超量连接直接关闭，不占用已认证请求配额。
 - 列表默认 50 条，客户端可请求 1 至 100 条。
-- 超限使用稳定错误码和 `retryAfterMilliseconds`，不排队无限增长。
+- 频率或并发超限时通过 `retryAfterMilliseconds` 提示重试时间。队列满时需先处理待确认项或等待提案过期。
 
 当前凭据和资源服务器同在 Periodic App 内，只服务本机客户端。`stdio` 不在当前实现范围；只有真实客户端兼容测试证明 Streamable HTTP 不可用时，才评估只做协议转发、不接触数据库的轻量桥接器。
 
@@ -373,15 +374,15 @@ Swift 解码层使用能区分 missing、null 和 value 的 `PatchField<Value>`�
 
 | 工具 | 权限 | 主要输入 | 输出 |
 | --- | --- | --- | --- |
-| `periodic_search_subscriptions` | `records.read` | 搜索、筛选、分组、排序、cursor、limit | 精简订阅列表、分组键与 revision |
+| `periodic_search_subscriptions` | `records.read` | 关键词、订阅筛选、排序、`pageSize`、`cursor` | 分页订阅列表与 revision |
 | `periodic_get_subscription` | `records.read` | subscriptionID、字段范围 | 当前订阅详情、提醒设置与 revision |
 | `periodic_get_upcoming` | `records.read` | `days`（7/15/30）、`referenceDate`、`pageSize`、`cursor` | 分页临期列表，`data.items` 与 `data.nextCursor`；游标绑定日期、天数和页大小 |
 | `periodic_get_overview` | `records.read` | referenceDate、可选 baseCurrency、ratePolicy | 首页数量、状态分组、预估、换算与汇率披露 |
-| `periodic_list_periods` | `records.read` | subscriptionID、cursor | 周期日志全量分页 |
-| `periodic_get_period` | `records.read` | subscriptionID、periodID | 单条周期日志详情 |
-| `periodic_list_payments` | `payments.read` | subscriptionID、日期范围、cursor | 付款历史 |
-| `periodic_get_payment` | `payments.read` | subscriptionID、paymentID | 单笔付款详情 |
-| `periodic_list_templates` | `records.read` | source、category、搜索、cursor | 内置与自建模板 |
+| `periodic_list_periods` | `records.read` | 可选 subscriptionID、起止日期、类型、来源、付款关联、日期覆盖、排序、分页 | 全库或单订阅的周期日志 |
+| `periodic_get_period` | `records.read` | subscriptionID、id | 单条周期日志详情 |
+| `periodic_list_payments` | `payments.read` | 可选 subscriptionID、订阅名称与分类、付款日期、币种与金额、类型、备注、附件、周期关联、排序、分页 | 全库或单订阅的实际付款 |
+| `periodic_get_payment` | `payments.read` | subscriptionID、id | 单笔付款详情 |
+| `periodic_list_templates` | `records.read` | 来源、名称与别名、分类、计费类型、周期、币种、是否设置价格、分页 | 内置与自建模板 |
 | `periodic_get_template` | `records.read` | stable template key | 模板详情 |
 | `periodic_search_apple_icons` | `appleIcons.search` | term、country、limit | Apple 图标候选和短期 selection token |
 | `periodic_list_template_categories` | `records.read` | cursor | 自定义分类与 revision |
@@ -437,28 +438,64 @@ MCP 不能通过普通付款工具创建 `initial` 或 `renewal`；对应事实�
 
 ## 11. 查询语义
 
-### 11.1 订阅搜索
+### 11.1 列表搜索
 
-支持筛选：
+#### 订阅搜索
 
-- 名称包含，忽略大小写和首尾空白；
-- management state；
-- 派生到期状态；
-- service category；
-- billing kind；
-- currency；
-- 是否启用拼车；
-- 是否存在日期、备注或附件元数据。
+`periodic_search_subscriptions` 的筛选条件均可省略。不同条件同时满足，同一数组内任一值匹配即可，空数组不限制结果。布尔值 `false` 明确筛选关闭或不存在的项目。
 
-支持排序：
+| 参数 | 语义 |
+| --- | --- |
+| `query`、`noteQuery` | 前者搜索名称、分类代码或账号标识，后者只搜索订阅备注。均去除首尾空白、忽略大小写、按子串匹配。 |
+| `managementStates`、`billingKinds`、`categories` | 按管理状态、计费类型、服务分类代码筛选。 |
+| `currencies` | 当前报价的三字母币种代码，忽略大小写。历史付款币种不参与。 |
+| `hasSharing`、`automaticallyRenews`、`reminderEnabled` | 是否拼车、是否开启服务商自动续费、是否开启到期提醒。 |
+| `expiryStatuses` | `future` 未来到期、`dueToday` 当天到期、`expired` 已过期、`unknownDate` 周期订阅日期未知、`lifetime` 终生。与管理状态独立。 |
+| `minRemainingDays`、`maxRemainingDays` | 允许只指定一端，两端均包含。当天为 0，逾期为负数。指定任一端时排除终生及日期未知项目。下限大于上限返回 `INVALID_FIELD_VALUE`。 |
+| `isPendingRenewal` | 与应用待续费列表一致，启用中的自动续费周期订阅在到期当天及逾期后待确认。 |
+| `referenceDate` | 日期计算基准日，默认本地今天，使用 `YYYY-MM-DD`。 |
+| `sort`、`direction` | 按 `updatedAt`（默认）、`name` 或 `expiry` 排序，方向为 `ascending` 或 `descending`（默认）。到期日为空的记录始终置后。 |
 
-- 默认按创建时间、UUID 稳定排序；
-- 名称；
-- 到期日；
-- 剩余天数；
-- 同币种内金额。
+例如 `{"managementStates":["active"],"expiryStatuses":["dueToday"]}` 对应提醒中心的今日到期，包含已关闭提醒的项目。`{"categories":["vps"],"currencies":["CAD"],"minRemainingDays":0,"maxRemainingDays":7}` 查询今天至七天后到期、以加元报价的 VPS。
 
-跨币种不得按经济价值直接排序。日期排序的空值始终置后。
+筛选在分页前完成。继续翻页时保留原筛选、排序和页大小，涉及日期的查询跨日时使用相同的显式基准日或重新查询第一页。
+
+#### 消费、周期和模板搜索
+
+三个列表均先筛选再分页。数组内任一值匹配即可，空数组不限，不同条件同时生效。翻页时携带 `cursor` 并保持筛选、排序和 `pageSize` 一致。消费和周期列表省略 `subscriptionID` 时查全库，传入时只查该订阅，单条详情仍需提供 `subscriptionID` 和 `id`。两类历史默认按 `createdAt` 升序，`direction` 可选 `ascending` 或 `descending`，同值依次由创建时间、UUID 确定顺序。日期使用本地 `YYYY-MM-DD`，范围可只给一端，首尾均包含，反向范围返回 `INVALID_FIELD_VALUE`。
+
+**`periodic_list_payments` 消费记录**
+
+| 参数 | 含义 |
+| --- | --- |
+| `query`、`categories` | 当前订阅名称的关键词和服务分类代码，名称和分类变更会影响搜索。 |
+| `paymentDateFrom`、`paymentDateTo` | 实际付款日期范围。 |
+| `currencies`、`minAmount`、`maxAmount` | 使用付款时的币种和实付金额，金额为非负十进制字符串，包含上下限。按金额筛选或排序时 `currencies` 必须指定一种币种，不换汇。超出币种精度或存储范围返回 `INVALID_MONEY`。 |
+| `kinds`、`noteQuery` | `initial`、`renewal`、`manual`，以及付款备注关键词。 |
+| `hasAttachments`、`hasPeriod` | 是否有付款附件、是否设置了 `periodRecordID`。仅有覆盖日期不算关联。 |
+| `sort` | `createdAt`、`paymentDate` 或 `amount`。 |
+
+例如 `{"categories":["vps"],"paymentDateFrom":"2026-01-01","paymentDateTo":"2026-12-31","currencies":["CAD"],"sort":"amount","direction":"descending","pageSize":10}` 查询当年加元实付最高的十笔 VPS 消费。使用名称或分类筛选时，`invalidRecordCount` 同时计入查询范围内读取失败的订阅记录。指定 `subscriptionID` 后，其他订阅损坏不影响该订阅的结果和完整性标记。
+
+**`periodic_list_periods` 周期日志**
+
+| 参数 | 含义 |
+| --- | --- |
+| `startFrom`、`startTo`、`endFrom`、`endTo` | 分别限制开始日和结束日，限定结束日时排除无结束日的记录。 |
+| `billingKinds`、`cycleMonths`、`sources` | 历史计费类型 `recurring` 或 `lifetime`，周期月数数组，记录来源 `initial`、`renewal`、`manual` 或 `legacy`。 |
+| `hasPayment` | 同一订阅下是否有付款通过 `periodRecordID` 关联此周期，关联多笔也只返回一条周期。 |
+| `isCurrent`、`referenceDate` | 是否覆盖基准日，默认本地今天。按历史起止日判断，重叠区间可同时匹配。无结束日的终生记录从开始日起覆盖，周期型缺结束日时无法确认覆盖。 |
+| `sort` | `createdAt` 或 `start`。 |
+
+例如 `{"isCurrent":true,"referenceDate":"2026-12-15","hasPayment":false,"sort":"start"}` 查询覆盖指定日期且没有关联付款的周期。
+
+**`periodic_list_templates` 模板**
+
+- `query` 匹配名称或别名，`source` 可选 `all`、`builtin`、`user`。按名称升序，同名按稳定模板键排列。
+- `categories` 和 `customCategoryIDs` 共同指定可接受的分类，匹配任一即可。按覆盖后的生效分类筛选，自定义分类不计入内置 `other`。
+- `billingKinds`、`cycleMonths`（正整数数组）、`currencies` 筛选模板建议的计费类型、周期月数和币种。`hasPrice` 判断是否填了建议金额，零元也算已填，未填金额仍可按币种查询。
+
+例如 `{"source":"user","billingKinds":["recurring"],"cycleMonths":[1,12],"currencies":["USD"],"hasPrice":false}` 查找尚未设置价格的美元月付或年付自建模板。
 
 ### 11.2 首页总览与费用换算
 
@@ -507,6 +544,7 @@ MCP 不能通过普通付款工具创建 `initial` 或 `renewal`；对应事实�
 
 - 不删除、修复或跳过后伪装为完整成功；
 - 周期和付款列表返回有效记录，整项查询的坏记录数写入每页的 `invalidRecordCount`，大于 0 时设置 `incomplete: true`；全部损坏也不伪装成空历史。
+- 周期拼车快照的周期 ID 和订阅 ID 都必须与周期记录一致。归属不符的周期计为坏记录，全库和单订阅查询使用同一规则。
 - 单条目标无法转换时返回 `INVALID_STORED_RECORD`，与 `ENTITY_NOT_FOUND` 区分。
 - 存在坏订阅时不触发通知重新核对。
 
@@ -758,6 +796,8 @@ Apple 图标流程只在用户明确要求且全局模式为 `full` 时运行。
 
 工具业务错误使用 `isError: true`，正文同时包含机器可读结构和简短可读说明。协议格式错误使用 JSON-RPC 标准错误。
 
+`tools/call` 可以省略 `arguments`，等同于传入空对象。显式传入 `null`、数组、字符串等非对象值时返回 HTTP 400 和 JSON-RPC `-32602`，不执行查询或写提案。
+
 稳定业务错误码至少包括：
 
 | 错误码 | 含义 |
@@ -784,6 +824,7 @@ Apple 图标流程只在用户明确要求且全局模式为 `full` 时运行。
 | `OPERATION_EXPIRED` | 提案过期 |
 | `OPERATION_REJECTED` | 用户拒绝 |
 | `CONFIRMATION_UNAVAILABLE` | App 无法展示确认界面 |
+| `PROPOSAL_QUEUE_FULL` | 待确认提案已达 100 条，处理待确认项或等待过期后重试 |
 | `RATE_LIMITED` | 请求频率或并发超限 |
 | `REQUEST_TOO_LARGE` | 请求超过大小限制 |
 | `INTERNAL_ERROR` | 未分类内部失败，正式数据未部分提交 |

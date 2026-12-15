@@ -129,7 +129,7 @@ struct SubscriptionPeriodDTO: Identifiable, Hashable, Sendable {
     }
 }
 
-enum SubscriptionPeriodSource: String, Codable, Sendable {
+enum SubscriptionPeriodSource: String, Codable, CaseIterable, Sendable {
     case initial
     case renewal
     case manual
@@ -345,7 +345,7 @@ extension SubscriptionCreateInput {
         if let sharing {
             try sharing.validate(myMoney: money)
         }
-        if let associations { try associations.validate() }
+        try associations?.validate(parentID: id)
     }
 }
 

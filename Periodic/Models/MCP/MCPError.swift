@@ -25,6 +25,7 @@ enum MCPBusinessErrorCode: String, Codable, Sendable {
     case operationExpired = "OPERATION_EXPIRED"
     case operationRejected = "OPERATION_REJECTED"
     case idempotencyKeyReused = "IDEMPOTENCY_KEY_REUSED"
+    case proposalQueueFull = "PROPOSAL_QUEUE_FULL"
     case rateLimited = "RATE_LIMITED"
     case requestTooLarge = "REQUEST_TOO_LARGE"
     case internalError = "INTERNAL_ERROR"

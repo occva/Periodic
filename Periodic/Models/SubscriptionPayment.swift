@@ -1,5 +1,15 @@
 import Foundation
 
+enum SubscriptionHistoryScope: Sendable {
+    case all
+    case subscription(UUID)
+    case records([UUID])
+
+    init(subscriptionID: UUID?) {
+        self = subscriptionID.map(Self.subscription) ?? .all
+    }
+}
+
 /// A best-effort history read that still reports every omitted record.
 struct SubscriptionHistoryLoadResult<Item: Sendable>: Sendable {
     let items: [Item]
