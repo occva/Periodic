@@ -76,7 +76,9 @@ struct MenuBarSubscriptionView: View {
             .frame(minHeight: 160)
         } else if let snapshot = feature.snapshot {
             if let loadError = feature.loadError {
-                staleSnapshotBanner(loadError)
+                snapshotBanner(title: AppLocalization.string("更新失败，正在显示上次结果"), error: loadError)
+            } else if let warning = feature.preparationWarning {
+                snapshotBanner(title: warning.title, error: warning)
             }
             if snapshot.totalCount == 0 {
                 emptyState
@@ -247,10 +249,10 @@ struct MenuBarSubscriptionView: View {
         .frame(minHeight: 180)
     }
 
-    private func staleSnapshotBanner(_ error: PresentedError) -> some View {
+    private func snapshotBanner(title: String, error: PresentedError) -> some View {
         Label {
             VStack(alignment: .leading, spacing: 2) {
-                Text("更新失败，正在显示上次结果")
+                Text(title)
                 Text(error.message)
                     .font(.caption)
             }
@@ -271,9 +273,9 @@ struct MenuBarSubscriptionView: View {
 
     private func openMainWindow(_ route: MainWindowRoute) {
         dismiss()
-        guard !windowRouter.request(route) else { return }
-        windowRouter.activateApplication()
-        openWindow(id: AppConfiguration.mainWindowID)
+        windowRouter.open(route) {
+            openWindow(id: AppConfiguration.mainWindowID)
+        }
     }
 
     private func reload() {

@@ -7,6 +7,21 @@ enum MainWindowRoute: Equatable, Sendable {
     case subscriptionDetails(UUID)
     case newSubscription
     case templateLibrary
+
+    var destination: AppDestination {
+        switch self {
+        case .dashboard, .newSubscription: .dashboard
+        case .overview, .subscriptionDetails: .overview
+        case .templateLibrary: .templates
+        }
+    }
+
+    var dueHorizon: DueHorizon? {
+        switch self {
+        case .dashboard(let dueHorizon): dueHorizon
+        case .overview, .subscriptionDetails, .newSubscription, .templateLibrary: nil
+        }
+    }
 }
 
 @MainActor
@@ -22,12 +37,22 @@ final class AppWindowRouter {
 
     private var windows: [UUID: WeakWindow] = [:]
     private var routes: [UUID: MainWindowRoute] = [:]
-    private var pendingNewWindowRoute: MainWindowRoute?
+    private(set) var pendingNewWindowRoute: MainWindowRoute?
+    private static let registrationTimeout: Duration = .seconds(3)
+    private var registrationDeadline: ContinuousClock.Instant?
     private var isMenuBarAvailable = true
     private(set) var routeRevision = 0
+    @ObservationIgnored var onFirstMainWindowOpened: (@MainActor () -> Void)?
+    @ObservationIgnored var onAllMainWindowsClosed: (@MainActor () -> Void)?
 
     func register(window: NSWindow, id: UUID) {
+        discardClosedWindows()
+        if windows.isEmpty {
+            setActivationPolicy(.regular)
+            onFirstMainWindowOpened?()
+        }
         windows[id] = WeakWindow(window)
+        registrationDeadline = nil
         if let pendingNewWindowRoute {
             routes[id] = pendingNewWindowRoute
             self.pendingNewWindowRoute = nil
@@ -44,43 +69,45 @@ final class AppWindowRouter {
     func setMenuBarAvailable(_ isAvailable: Bool) {
         guard isMenuBarAvailable != isAvailable else { return }
         isMenuBarAvailable = isAvailable
-        if !isAvailable {
-            setActivationPolicy(.regular)
-        }
+        discardClosedWindows()
+        setActivationPolicy(isAvailable && windows.isEmpty ? .accessory : .regular)
     }
 
-    /// Hides a registered main window while keeping its SwiftUI scene state alive.
-    /// Returns false when the menu bar cannot provide a path back to the app.
-    @discardableResult
-    func hideToMenuBar(_ window: NSWindow) -> Bool {
-        guard isMenuBarAvailable else { return false }
-        window.orderOut(nil)
-        if !hasVisibleMainWindow {
+    func mainWindowDidClose() {
+        discardClosedWindows()
+        guard windows.isEmpty else { return }
+        onAllMainWindowsClosed?()
+        if isMenuBarAvailable {
             setActivationPolicy(.accessory)
         }
-        return true
     }
 
-    /// Returns true when an existing main window accepted the route.
-    /// The caller should open a new main scene when this returns false.
-    @discardableResult
-    func request(_ route: MainWindowRoute) -> Bool {
+    func open(
+        _ route: MainWindowRoute,
+        now: ContinuousClock.Instant = .now,
+        createWindow: () -> Void
+    ) {
         discardClosedWindows()
-        guard let target = preferredWindow() else {
-            pendingNewWindowRoute = route
-            return false
+        if let target = preferredWindow() {
+            routes[target.id] = route
+            routeRevision &+= 1
+            activate(target.window)
+            return
         }
-        routes[target.id] = route
-        routeRevision &+= 1
-        activate(target.window)
-        return true
+        // openWindow has no failure callback. Coalesce fast clicks but let a later
+        // user action retry if SwiftUI never registered the requested window.
+        pendingNewWindowRoute = route
+        if let registrationDeadline, now < registrationDeadline { return }
+        registrationDeadline = now.advanced(by: Self.registrationTimeout)
+        activateApplication()
+        createWindow()
     }
 
     func consumeRoute(for windowID: UUID) -> MainWindowRoute? {
         routes.removeValue(forKey: windowID)
     }
 
-    func activateApplication() {
+    private func activateApplication() {
         setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
     }
@@ -113,10 +140,6 @@ final class AppWindowRouter {
         }
     }
 
-    private var hasVisibleMainWindow: Bool {
-        windows.values.contains { $0.value?.isVisible == true }
-    }
-
     private func activate(_ window: NSWindow) {
         if window.isMiniaturized {
             window.deminiaturize(nil)
@@ -126,6 +149,7 @@ final class AppWindowRouter {
     }
 
     private func setActivationPolicy(_ policy: NSApplication.ActivationPolicy) {
+        guard NSApp.activationPolicy() != policy else { return }
         guard NSApp.setActivationPolicy(policy) else {
             AppLog.lifecycle.error("Unable to change application activation policy")
             return

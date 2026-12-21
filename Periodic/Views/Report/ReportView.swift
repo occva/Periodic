@@ -1,6 +1,12 @@
 import Charts
 import SwiftUI
 
+private struct ReportRequest: Equatable {
+    let snapshotRevision: Int
+    let year: Int?
+    let baseCurrency: CurrencyCode
+}
+
 struct ReportView: View {
     @Bindable var session: WindowSession
     @Environment(AppServices.self) private var services
@@ -38,6 +44,15 @@ struct ReportView: View {
     private var chartCurrency: CurrencyCode? { report.currency }
     private var paymentActivityLoadRequest: PaymentActivityLoadRequest {
         feature.loadRequest(using: services, referenceDate: session.referenceDate)
+    }
+
+    private var reportRequest: ReportRequest? {
+        guard feature.hasLoaded, !feature.isLoading else { return nil }
+        return ReportRequest(
+            snapshotRevision: feature.snapshotRevision,
+            year: selectedYear,
+            baseCurrency: baseCurrency
+        )
     }
 
     var body: some View {
@@ -128,14 +143,10 @@ struct ReportView: View {
         .toolbar { toolbarContent }
         .task(id: paymentActivityLoadRequest) {
             await feature.load(using: services, request: paymentActivityLoadRequest)
-            guard feature.hasLoaded else { return }
-            await rebuildReport()
         }
-        .onChange(of: selectedYear) { _, _ in
-            Task { await rebuildReport() }
-        }
-        .onChange(of: baseCurrency) { _, _ in
-            Task { await rebuildReport() }
+        .task(id: reportRequest) { [request = reportRequest] in
+            guard let request, request == reportRequest, !Task.isCancelled else { return }
+            await rebuildReport(request)
         }
         .accessibilityIdentifier("report-page")
         .sheet(isPresented: $isPresentingPaymentDetails) {
@@ -916,50 +927,42 @@ struct ReportView: View {
         self.selectedYear = selectedYear + direction
     }
 
-    private func rebuildReport() async {
+    private func rebuildReport(_ request: ReportRequest) async {
         reportGeneration &+= 1
         let currentGeneration = reportGeneration
-        let year = selectedYear
-        let requestedBaseCurrency = baseCurrency
         isBuildingReport = true
         defer {
             if currentGeneration == reportGeneration { isBuildingReport = false }
         }
+        func isCurrent() -> Bool {
+            !Task.isCancelled && currentGeneration == reportGeneration && request == reportRequest
+        }
         do {
-            let currencies = feature.snapshot.reportCurrencies(year: year)
-            let quote: ExchangeRateQuote
-            if currencies.isEmpty || currencies == Set([requestedBaseCurrency]) {
-                quote = ExchangeRateQuote(
-                    baseCurrency: requestedBaseCurrency,
-                    date: session.referenceDate.displayText,
-                    ratesPerBaseUnit: [requestedBaseCurrency: 1],
-                    isStale: false,
-                    source: .identity
-                )
-            } else {
-                quote = try await services.exchangeRates.latestQuote(
-                    baseCurrency: requestedBaseCurrency,
-                    currencies: currencies
-                )
-            }
+            let quote = try await feature.reportQuote(
+                using: services.exchangeRates,
+                year: request.year,
+                baseCurrency: request.baseCurrency
+            )
+            guard isCurrent() else { return }
             let next = try await feature.report(
-                year: year,
-                baseCurrency: requestedBaseCurrency,
+                year: request.year,
+                baseCurrency: request.baseCurrency,
                 exchangeRateQuote: quote
             )
-            guard !Task.isCancelled, currentGeneration == reportGeneration else { return }
+            guard isCurrent() else { return }
             exchangeRateQuote = quote
             exchangeRateError = nil
-            applyReport(next, year: year)
+            applyReport(next, year: request.year)
+        } catch is CancellationError {
+            return
         } catch {
-            let next = await feature.reportWithoutConversion(
-                year: year,
-                baseCurrency: requestedBaseCurrency
-            )
-            guard !Task.isCancelled, currentGeneration == reportGeneration else { return }
+            guard isCurrent(), let next = try? await feature.reportWithoutConversion(
+                year: request.year,
+                baseCurrency: request.baseCurrency
+            ), isCurrent() else { return }
             exchangeRateQuote = nil
             exchangeRateError = PresentedError(error, title: "无法换算报告")
-            applyReport(next, year: year)
+            applyReport(next, year: request.year)
         }
     }
 
@@ -972,15 +975,7 @@ struct ReportView: View {
     }
 
     private func reload() {
-        Task {
-            await feature.load(
-                using: services,
-                request: paymentActivityLoadRequest,
-                force: true
-            )
-            guard feature.hasLoaded else { return }
-            await rebuildReport()
-        }
+        feature.reload(using: services, request: paymentActivityLoadRequest)
     }
 }
 private func originalPaymentTotalsText(

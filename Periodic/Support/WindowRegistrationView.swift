@@ -2,8 +2,6 @@ import AppKit
 import SwiftUI
 
 struct WindowRegistrationView: NSViewRepresentable {
-    @AppStorage(PreferenceKey.menuBarEnabled) private var isMenuBarAvailable = true
-
     let windowID: UUID
     let router: AppWindowRouter
 
@@ -12,7 +10,6 @@ struct WindowRegistrationView: NSViewRepresentable {
     }
 
     func updateNSView(_ view: RegistrationView, context: Context) {
-        router.setMenuBarAvailable(isMenuBarAvailable)
         view.update(windowID: windowID, router: router)
     }
 
@@ -81,9 +78,14 @@ final class RegistrationView: NSView, NSWindowDelegate {
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
-        let forwardedDecision = forwardingDelegate?.windowShouldClose?(sender) ?? true
-        guard forwardedDecision, let router else { return forwardedDecision }
-        return !router.hideToMenuBar(sender)
+        forwardingDelegate?.windowShouldClose?(sender) ?? true
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        let closingRouter = router
+        forwardingDelegate?.windowWillClose?(notification)
+        unregisterCurrentWindow()
+        closingRouter?.mainWindowDidClose()
     }
 
     override nonisolated func responds(to selector: Selector!) -> Bool {

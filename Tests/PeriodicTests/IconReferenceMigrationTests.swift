@@ -103,12 +103,15 @@ struct IconReferenceMigrationTests {
         defer { try? FileManager.default.removeItem(at: directory) }
         let defaults = try isolatedDefaults()
         defer { defaults.removePersistentDomain(forName: suiteName(in: defaults)) }
-        let services = makeServices(directory: directory, defaults: defaults, inMemory: false)
+        var reminderIDs: [UUID] = []
+        let services = makeServices(directory: directory, defaults: defaults, inMemory: false) { items, _ in
+            reminderIDs = items.map(\.id)
+        }
         let firstReference = "https://example.mzstatic.com/a-present.png"
         let missingReference = "https://example.mzstatic.com/z-missing.png"
         try writeLegacyImage(firstReference, directory: directory)
         let container = try #require(services.modelContainer)
-        insertSubscription(reference: firstReference, into: container.mainContext)
+        let subscriptionID = insertSubscription(reference: firstReference, into: container.mainContext)
         insertTemplate(reference: missingReference, into: container.mainContext)
         try container.mainContext.save()
 
@@ -123,9 +126,19 @@ struct IconReferenceMigrationTests {
         await session.loadInitialData(using: services)
         #expect(session.loadError != nil)
         #expect(session.subscriptions.count == 1)
+        let menu = MenuBarFeature()
+        await menu.reload(using: services, shouldLoadExchangeRates: false)
+        #expect(menu.snapshot?.totalCount == 1)
+        #expect(menu.preparationWarning != nil)
+        #expect(menu.loadError == nil)
+        try await services.reconcileSubscriptionNotifications()
+        #expect(reminderIDs == [subscriptionID])
         try writeLegacyImage(missingReference, directory: directory)
         await session.loadInitialData(using: services)
         #expect(session.loadError == nil)
+        await menu.reload(using: services, shouldLoadExchangeRates: false)
+        #expect(menu.preparationWarning == nil)
+        #expect(menu.snapshot?.totalCount == 1)
         #expect(try await exchange.referencedIconReferences() == [
             localReference(for: firstReference), localReference(for: missingReference)
         ])
@@ -135,7 +148,8 @@ struct IconReferenceMigrationTests {
     private func makeServices(
         directory: URL,
         defaults: UserDefaults,
-        inMemory: Bool
+        inMemory: Bool,
+        notificationHandler: (@MainActor ([SubscriptionDTO], LocalDate) async -> Void)? = nil
     ) -> AppServices {
         AppServices(
             persistence: PersistenceController(storeURL: directory.appending(path: "fixture.store")),
@@ -145,7 +159,8 @@ struct IconReferenceMigrationTests {
                 legacyStorageRoot: directory.appending(path: "Legacy")
             ),
             paymentAttachmentStore: PaymentAttachmentStore(storageRoot: directory),
-            defaults: defaults
+            defaults: defaults,
+            notificationReconciliationHandler: notificationHandler
         )
     }
 

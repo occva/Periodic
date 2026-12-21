@@ -7,6 +7,7 @@ final class MenuBarFeature {
     private(set) var snapshot: MenuBarSubscriptionSnapshot?
     private(set) var isLoading = false
     private(set) var loadError: PresentedError?
+    private(set) var preparationWarning: PresentedError?
     private(set) var exchangeRateQuote: ExchangeRateQuote?
     private(set) var exchangeRateError: PresentedError?
     private var loadGeneration = 0
@@ -37,7 +38,7 @@ final class MenuBarFeature {
         let generation = loadGeneration
         isLoading = true
 
-        guard let store = services.subscriptionStore else {
+        guard services.subscriptionStore != nil else {
             guard generation == loadGeneration else { return }
             isLoading = false
             loadError = services.initializationError
@@ -45,13 +46,29 @@ final class MenuBarFeature {
             return
         }
 
+        let warning: PresentedError?
         do {
-            let subscriptions = try await store.fetchAll()
-            guard generation == loadGeneration else { return }
-            let newSnapshot = MenuBarSnapshotBuilder.makeSnapshot(
-                subscriptions: subscriptions,
+            try await services.prepareApplicationDataIfNeeded()
+            warning = nil
+        } catch {
+            warning = PresentedError(error, title: "订阅已更新，启动维护未完成。重新打开速览可重试。")
+        }
+        guard generation == loadGeneration else { return }
+        do {
+            let dataSnapshot = try await services.loadSubscriptionSnapshot(
                 referenceDate: referenceDate
             )
+            guard generation == loadGeneration else { return }
+            guard dataSnapshot.invalidRecordCount == 0 else {
+                isLoading = false
+                loadError = PresentedError(
+                    SubscriptionLoadError.invalidRecords(dataSnapshot.invalidRecordCount),
+                    title: "无法更新菜单栏订阅"
+                )
+                return
+            }
+            let newSnapshot = dataSnapshot.menuBarSnapshot
+            preparationWarning = warning
             snapshot = newSnapshot
             loadError = nil
             guard shouldLoadExchangeRates else {

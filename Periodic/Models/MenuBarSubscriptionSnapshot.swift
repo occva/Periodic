@@ -35,6 +35,20 @@ enum MenuBarSnapshotBuilder {
     ) -> MenuBarSubscriptionSnapshot {
         let items = subscriptions.map(SubscriptionListItem.init(dto:))
         let analytics = SubscriptionAnalytics(items: items, referenceDate: referenceDate)
+        return makeSnapshot(
+            items: items,
+            analytics: analytics,
+            referenceDate: referenceDate,
+            generatedAt: generatedAt
+        )
+    }
+
+    static func makeSnapshot(
+        items: [SubscriptionListItem],
+        analytics: SubscriptionAnalytics,
+        referenceDate: LocalDate,
+        generatedAt: Date = .now
+    ) -> MenuBarSubscriptionSnapshot {
         let upcomingItems = analytics.upcomingItems(within: DueHorizon.thirtyDays.rawValue)
             .compactMap { item -> MenuBarUpcomingItem? in
                 guard let expiry = item.expiry,

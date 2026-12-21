@@ -46,6 +46,7 @@
 "重试" = "Retry";
 "打开 Periodic" = "Open Periodic";
 "更新失败，正在显示上次结果" = "Update failed; showing the last result";
+"订阅已更新，启动维护未完成。重新打开速览可重试。" = "Subscriptions are up to date. Startup maintenance is incomplete. Reopen the menu to retry.";
 "退出 Periodic" = "Quit Periodic";
 "有效订阅" = "Active Subscriptions";
 "%d 个周期 · %d 个终生" = "%d recurring · %d lifetime";

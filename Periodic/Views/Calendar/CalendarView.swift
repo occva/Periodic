@@ -609,13 +609,7 @@ struct CalendarView: View {
     }
 
     private func reload() {
-        Task {
-            await feature.load(
-                using: services,
-                request: paymentActivityLoadRequest,
-                force: true
-            )
-        }
+        feature.reload(using: services, request: paymentActivityLoadRequest)
     }
 }
 

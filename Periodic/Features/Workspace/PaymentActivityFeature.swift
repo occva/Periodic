@@ -5,7 +5,7 @@ import Observation
 @Observable
 final class PaymentActivityFeature {
     private(set) var snapshot = PaymentActivitySnapshot.empty
-    private(set) var isLoading = false
+    var isLoading: Bool { loadingRequest != nil }
     private(set) var hasLoaded = false
     private(set) var error: PresentedError?
     private var generation = 0
@@ -18,6 +18,9 @@ final class PaymentActivityFeature {
     @ObservationIgnored private var timelineCache: [TimelineCacheKey: PaymentEventTimelineLayout] = [:]
     @ObservationIgnored private var timelineCacheOrder: [TimelineCacheKey] = []
     @ObservationIgnored private var loadTask: Task<Void, Never>?
+    private let quoteTask = WorkspaceForegroundTask<ExchangeRateQuote>()
+    private let reportTask = WorkspaceForegroundTask<PaymentReportSnapshot>()
+    private let timelineTask = WorkspaceForegroundTask<PaymentEventTimelineLayout>()
 
     func loadRequest(
         using services: AppServices,
@@ -42,36 +45,77 @@ final class PaymentActivityFeature {
         )
     }
 
+    func cancelPendingWork() {
+        generation &+= 1
+        loadTask?.cancel()
+        loadTask = nil
+        loadingRequest = nil
+        quoteTask.cancel()
+        reportTask.cancel()
+        timelineTask.cancel()
+    }
+
     func load(
         using services: AppServices,
         request: PaymentActivityLoadRequest,
         force: Bool = false
     ) async {
-        if !force, hasLoaded, loadedRequest == request {
-            return
-        }
+        guard !Task.isCancelled else { return }
         if !force, loadingRequest == request, let loadTask {
             await loadTask.value
             return
         }
+        if !force, hasLoaded, loadedRequest == request {
+            if loadingRequest != nil { cancelPendingWork() }
+            return
+        }
+        await reload(using: services, request: request, force: force).value
+    }
 
+    @discardableResult
+    func reload(
+        using services: AppServices,
+        request: PaymentActivityLoadRequest,
+        force: Bool = true
+    ) -> Task<Void, Never> {
         generation &+= 1
         let currentGeneration = generation
         loadTask?.cancel()
+        quoteTask.cancel()
+        reportTask.cancel()
         loadingRequest = request
         let task = Task { @MainActor [weak self] in
             guard let self else { return }
             await self.performLoad(
                 using: services,
                 request: request,
+                force: force,
                 generation: currentGeneration
             )
         }
         loadTask = task
-        await task.value
-        if generation == currentGeneration {
-            loadTask = nil
-            loadingRequest = nil
+        return task
+    }
+
+    func reportQuote(
+        using client: FrankfurterExchangeRateClient,
+        year: Int?,
+        baseCurrency: CurrencyCode
+    ) async throws -> ExchangeRateQuote {
+        try Task.checkCancellation()
+        let currencies = snapshot.reportCurrencies(year: year)
+        if currencies.isEmpty || currencies == [baseCurrency] {
+            quoteTask.cancel()
+            return ExchangeRateQuote(
+                baseCurrency: baseCurrency,
+                date: snapshot.referenceDate.displayText,
+                ratesPerBaseUnit: [baseCurrency: 1],
+                isStale: false,
+                source: .identity
+            )
+        }
+        return try await quoteTask.run {
+            try await client.latestQuote(baseCurrency: baseCurrency, currencies: currencies)
         }
     }
 
@@ -87,30 +131,24 @@ final class PaymentActivityFeature {
         baseCurrency: CurrencyCode,
         exchangeRateQuote: ExchangeRateQuote
     ) async throws -> PaymentReportSnapshot {
-        if reportExchangeRateQuote != exchangeRateQuote {
-            reportExchangeRateQuote = exchangeRateQuote
-            reportCache.removeAll(keepingCapacity: true)
-            reportCacheOrder.removeAll(keepingCapacity: true)
-        }
+        try Task.checkCancellation()
         let key = ReportCacheKey(year: year, baseCurrency: baseCurrency)
-        if let cached = reportCache[key] {
+        if reportExchangeRateQuote == exchangeRateQuote, let cached = reportCache[key] {
+            reportTask.cancel()
             return cached
         }
         let snapshot = snapshot
-        let revision = snapshotRevision
-        let report = try await Task.detached(priority: .userInitiated) {
+        let report = try await reportTask.run {
             try snapshot.report(
                 year: year,
                 baseCurrency: baseCurrency,
                 exchangeRateQuote: exchangeRateQuote
             )
-        }.value
-        guard revision == snapshotRevision else {
-            return try await self.report(
-                year: year,
-                baseCurrency: baseCurrency,
-                exchangeRateQuote: exchangeRateQuote
-            )
+        }
+        if reportExchangeRateQuote != exchangeRateQuote {
+            reportExchangeRateQuote = exchangeRateQuote
+            reportCache.removeAll(keepingCapacity: true)
+            reportCacheOrder.removeAll(keepingCapacity: true)
         }
         cache(report, for: key)
         return report
@@ -119,11 +157,11 @@ final class PaymentActivityFeature {
     func reportWithoutConversion(
         year: Int?,
         baseCurrency: CurrencyCode
-    ) async -> PaymentReportSnapshot {
+    ) async throws -> PaymentReportSnapshot {
         let snapshot = snapshot
-        return await Task.detached(priority: .userInitiated) {
+        return try await reportTask.run {
             snapshot.reportWithoutConversion(year: year, baseCurrency: baseCurrency)
-        }.value
+        }
     }
 
     func cachedTimelineLayout(
@@ -142,19 +180,18 @@ final class PaymentActivityFeature {
         referenceDate: LocalDate
     ) async throws -> PaymentEventTimelineLayout {
         try Task.checkCancellation()
-        let revision = snapshotRevision
         let key = TimelineCacheKey(
-            snapshotRevision: revision,
+            snapshotRevision: snapshotRevision,
             subscriptionIDs: subscriptionIDs,
             referenceDate: referenceDate
         )
         if let cached = timelineCache[key] {
+            timelineTask.cancel()
             return cached
         }
 
         let snapshot = snapshot
-        let task = Task.detached(priority: .userInitiated) {
-            try Task.checkCancellation()
+        let layout = try await timelineTask.run {
             let projectedThrough = referenceDate.addingMonths(
                 PaymentEventTimelineLayout.defaultFutureMonths
             ) ?? referenceDate
@@ -163,22 +200,8 @@ final class PaymentActivityFeature {
                 projectedThrough: projectedThrough
             )
             try Task.checkCancellation()
-            let layout = PaymentEventTimelineLayout(
+            return PaymentEventTimelineLayout(
                 events: events,
-                referenceDate: referenceDate
-            )
-            try Task.checkCancellation()
-            return layout
-        }
-        let layout = try await withTaskCancellationHandler {
-            try await task.value
-        } onCancel: {
-            task.cancel()
-        }
-        try Task.checkCancellation()
-        guard revision == snapshotRevision else {
-            return try await timelineLayout(
-                subscriptionIDs: subscriptionIDs,
                 referenceDate: referenceDate
             )
         }
@@ -189,33 +212,51 @@ final class PaymentActivityFeature {
     private func performLoad(
         using services: AppServices,
         request: PaymentActivityLoadRequest,
+        force: Bool,
         generation currentGeneration: Int
     ) async {
-        isLoading = true
         defer {
             if currentGeneration == generation {
-                isLoading = false
+                loadTask = nil
+                loadingRequest = nil
             }
         }
 
         do {
+            try Task.checkCancellation()
             let metadataBefore = try await services.automationQueries.datasetMetadata()
-            let subscriptions = try await services.automationQueries.subscriptions()
+            try Task.checkCancellation()
+            let cachedRevision = services.cachedSubscriptionSnapshot(referenceDate: request.referenceDate)?.storeRevision
+            let subscriptions = try await services.loadSubscriptionSnapshot(
+                referenceDate: request.referenceDate,
+                forceRefresh: force || (cachedRevision != nil && cachedRevision != metadataBefore.revision)
+            )
+            try Task.checkCancellation()
+            guard subscriptions.key.datasetID == request.datasetID,
+                  subscriptions.key.dataVersion == request.dataVersion,
+                  metadataBefore.id == request.datasetID,
+                  metadataBefore.revision == subscriptions.storeRevision else {
+                throw PaymentActivityLoadError.datasetChanged
+            }
             let payments = try await services.automationQueries.paymentActivities()
+            try Task.checkCancellation()
             let metadataAfter = try await services.automationQueries.datasetMetadata()
             guard !Task.isCancelled, currentGeneration == generation else { return }
             guard metadataBefore.id == metadataAfter.id,
                   metadataBefore.revision == metadataAfter.revision else {
                 throw PaymentActivityLoadError.datasetChanged
             }
-            let snapshot = await Task.detached(priority: .userInitiated) {
-                PaymentActivitySnapshot(
-                    subscriptions: subscriptions.subscriptions,
-                    activities: payments,
-                    referenceDate: request.referenceDate
-                )
-            }.value
-            guard !Task.isCancelled, currentGeneration == generation else { return }
+            let snapshot = try await Self.makeSnapshot(
+                subscriptions: subscriptions.subscriptions,
+                activities: payments,
+                referenceDate: request.referenceDate
+            )
+            guard !Task.isCancelled, currentGeneration == generation,
+                  request.datasetID == services.datasetID,
+                  request.dataVersion == services.subscriptionDataVersion else { return }
+            quoteTask.cancel()
+            reportTask.cancel()
+            timelineTask.cancel()
             self.snapshot = snapshot
             snapshotRevision &+= 1
             loadedRequest = request
@@ -226,10 +267,25 @@ final class PaymentActivityFeature {
             timelineCacheOrder.removeAll(keepingCapacity: true)
             hasLoaded = true
             error = nil
+        } catch is CancellationError {
+            return
         } catch {
             guard !Task.isCancelled, currentGeneration == generation else { return }
             self.error = PresentedError(error, title: "无法读取付款活动")
         }
+    }
+
+    @concurrent private static func makeSnapshot(
+        subscriptions: [SubscriptionDTO],
+        activities: SubscriptionHistoryLoadResult<SubscriptionPaymentActivityDTO>,
+        referenceDate: LocalDate
+    ) async throws -> PaymentActivitySnapshot {
+        try Task.checkCancellation()
+        return PaymentActivitySnapshot(
+            subscriptions: subscriptions,
+            activities: activities,
+            referenceDate: referenceDate
+        )
     }
 
     private func cache(_ report: PaymentReportSnapshot, for key: ReportCacheKey) {
@@ -253,6 +309,49 @@ final class PaymentActivityFeature {
             let removed = timelineCacheOrder.removeFirst()
             timelineCache.removeValue(forKey: removed)
         }
+    }
+}
+
+@MainActor
+final class WorkspaceForegroundTask<Value: Sendable> {
+    private typealias Results = AsyncStream<Result<Value, Error>>
+    private var pending: (task: Task<Void, Never>, continuation: Results.Continuation)?
+
+    func cancel() {
+        pending?.task.cancel()
+        pending?.continuation.finish()
+        pending = nil
+    }
+
+    func run(_ operation: @escaping @Sendable () async throws -> Value) async throws -> Value {
+        try Task.checkCancellation()
+        cancel()
+        // A shared service may keep refreshing after the window closes. End the
+        // window's wait immediately without cancelling the service's own task.
+        let (results, continuation) = Results.makeStream()
+        let task = Task.detached(priority: .userInitiated) {
+            defer { continuation.finish() }
+            do {
+                try Task.checkCancellation()
+                let value = try await operation()
+                continuation.yield(.success(value))
+            } catch {
+                continuation.yield(.failure(error))
+            }
+        }
+        pending = (task, continuation)
+        defer {
+            if pending?.task == task { pending = nil }
+        }
+        for await result in results {
+            guard pending?.task == task, !Task.isCancelled else { throw CancellationError() }
+            if case .failure(let error as URLError) = result, error.code == .cancelled {
+                throw CancellationError()
+            }
+            return try result.get()
+        }
+        task.cancel()
+        throw CancellationError()
     }
 }
 

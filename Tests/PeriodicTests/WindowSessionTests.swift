@@ -49,6 +49,7 @@ struct WindowSessionTests {
         try await store.setManagementState(.inactive, for: [
             SubscriptionMutationTarget(id: input.id, expectedRevision: 1),
         ])
+        services.notifySubscriptionDataChanged()
         await session.reload(using: services)
 
         #expect(session.dashboardMetricScope == .effective)
@@ -69,6 +70,7 @@ struct WindowSessionTests {
             SubscriptionMutationTarget(id: input.id, expectedRevision: 1),
         ])
         _ = try await store.delete(preview)
+        services.notifySubscriptionDataChanged()
         await session.reload(using: services)
         #expect(!session.isPresentingSubscriptionDetail)
         #expect(session.detailSubscriptionID == nil)
@@ -92,6 +94,7 @@ struct WindowSessionTests {
         try await store.setManagementState(.inactive, for: [
             SubscriptionMutationTarget(id: input.id, expectedRevision: 1),
         ])
+        services.notifySubscriptionDataChanged()
         await session.reload(using: services)
         #expect(session.subscriptions.first?.revision == 2)
         #expect(session.editingSubscription?.revision == 1)
@@ -121,6 +124,25 @@ struct WindowSessionTests {
         #expect(try container.mainContext.fetchCount(FetchDescriptor<SubscriptionRecord>()) == 2)
         let store = try #require(services.subscriptionStore)
         await #expect(throws: SubscriptionLoadError.self) { try await store.fetchAll() }
+    }
+
+    @Test func incompleteSnapshotCannotWithdrawExistingNotifications() async throws {
+        var reconciled = false
+        let services = AppServices(inMemory: true, notificationReconciliationHandler: { _, _ in
+            reconciled = true
+        })
+        let container = try #require(services.modelContainer)
+        let invalid = SubscriptionRecord(input: makeInput(name: "Broken", state: .active, expiry: .today))
+        invalid.categoryRaw = "unknown-category"
+        container.mainContext.insert(invalid)
+        try container.mainContext.save()
+        let session = WindowSession()
+        await session.loadInitialData(using: services)
+        #expect(session.invalidSubscriptionCount == 1)
+        await #expect(throws: SubscriptionLoadError.self) {
+            try await services.reconcileSubscriptionNotifications()
+        }
+        #expect(!reconciled)
     }
 
     @Test func simultaneousReloadsShareTheSameLoad() async {
@@ -174,6 +196,7 @@ struct WindowSessionTests {
             SubscriptionMutationTarget(id: invalid.id, expectedRevision: 1)
         ])
         _ = try await store.delete(preview)
+        services.notifySubscriptionDataChanged()
         await session.reload(using: services)
         #expect(session.invalidSubscriptionCount == 0)
         #expect(session.partialLoadWarning == nil)
@@ -278,6 +301,7 @@ struct WindowSessionTests {
         try await store.setManagementState(.inactive, for: [
             SubscriptionMutationTarget(id: input.id, expectedRevision: 1),
         ])
+        services.notifySubscriptionDataChanged()
         await session.reload(using: services)
 
         let items = feature.items(for: session, field: .expiry, direction: .ascending)

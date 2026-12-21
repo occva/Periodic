@@ -57,7 +57,6 @@ struct TemplateLibraryView: View {
         .sheet(item: $categoryEditorRoute) { route in
             TemplateCategoryEditorView(category: route.category) { input in
                 try await services.templateMutations.saveCategory(input)
-                await reloadLibrary()
             }
         }
         .confirmationDialog(
@@ -162,7 +161,6 @@ struct TemplateLibraryView: View {
                 customCategories: customCategories
             ) { input in
                 try await services.templateMutations.saveTemplate(input)
-                await reloadUserTemplates()
             }
         }
     }
@@ -363,16 +361,6 @@ struct TemplateLibraryView: View {
         AppLocalization.string(source == .builtin ? "内置" : "我的模板")
     }
 
-    @MainActor
-    private func reloadLibrary() async {
-        await feature.load(using: services)
-    }
-
-    @MainActor
-    private func reloadUserTemplates() async {
-        await feature.load(using: services)
-    }
-
     private func moveTemplate(id: String, to selection: TemplateLibrarySelection) -> Bool {
         guard let assignment = selection.categoryAssignment,
               let template = allTemplates.first(where: { $0.id == id }) else {
@@ -394,7 +382,6 @@ struct TemplateLibraryView: View {
                         assignment: assignment
                     ))
                 }
-                await reloadLibrary()
             } catch {
                 feature.error = PresentedError(error, title: "无法移动模板")
             }
@@ -433,7 +420,6 @@ struct TemplateLibraryView: View {
                     id: id,
                     expectedRevision: revision
                 )
-                await reloadUserTemplates()
             } catch {
                 feature.error = PresentedError(error, title: "无法删除模板")
             }
@@ -448,7 +434,6 @@ struct TemplateLibraryView: View {
                     expectedRevision: category.revision
                 )
                 if selection == .customCategory(category.id) { selection = .all }
-                await reloadLibrary()
             } catch {
                 feature.error = PresentedError(error, title: "无法删除分类")
             }

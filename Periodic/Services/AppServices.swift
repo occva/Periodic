@@ -40,9 +40,14 @@ final class AppServices {
     private(set) var initializationError: PresentedError?
     private(set) var builtinTemplateError: PresentedError?
     private(set) var subscriptionDataVersion = 0
+    private(set) var dateContextRevision = 0
     private(set) var templateDataVersion = 0
     private var didPrepareDevelopmentData = false
     private let defaults: UserDefaults
+    @ObservationIgnored private let subscriptionSnapshotCache = SubscriptionSnapshotCache()
+    @ObservationIgnored private var preparedDatasetID: UUID?
+    @ObservationIgnored private var preparationTask: PreparationTask?
+    @ObservationIgnored private var preparationGeneration = 0
     @ObservationIgnored private var requestedNotificationReconciliation = 0
     @ObservationIgnored private var completedNotificationReconciliation = 0
     @ObservationIgnored private var notificationReconciliationTask: Task<Void, Never>?
@@ -52,6 +57,12 @@ final class AppServices {
     @ObservationIgnored private let notificationReconciliationHandler:
         (@MainActor ([SubscriptionDTO], LocalDate) async -> Void)?
     private let usesPersistentStore: Bool
+
+    private struct PreparationTask {
+        let datasetID: UUID
+        let generation: Int
+        let task: Task<Void, Error>
+    }
     var datasetID: UUID { AppPreferenceValues.datasetID(in: defaults) }
     var exchangeRateBaseCurrency: CurrencyCode {
         defaults.string(forKey: PreferenceKey.exchangeRateBaseCurrency)
@@ -198,13 +209,49 @@ final class AppServices {
         #endif
     }
 
+    /// Runs one-time launch maintenance once per process and dataset. Failed
+    /// preparation is not marked complete so the next window open can retry it.
+    func prepareApplicationDataIfNeeded() async throws {
+        let requestedDatasetID = datasetID
+        if preparedDatasetID == requestedDatasetID { return }
+        if let preparationTask, preparationTask.datasetID == requestedDatasetID {
+            try await preparationTask.task.value
+            return
+        }
+
+        preparationGeneration &+= 1
+        let currentGeneration = preparationGeneration
+        let task = Task { @MainActor [weak self] in
+            guard let self else { return }
+            try await self.prepareStoredSubscriptionData(datasetID: requestedDatasetID)
+            try await self.prepareDevelopmentDataIfRequested()
+        }
+        preparationTask = PreparationTask(
+            datasetID: requestedDatasetID,
+            generation: currentGeneration,
+            task: task
+        )
+        defer {
+            if preparationTask?.generation == currentGeneration {
+                preparationTask = nil
+            }
+        }
+        try await task.value
+        if datasetID == requestedDatasetID, preparationGeneration == currentGeneration {
+            preparedDatasetID = requestedDatasetID
+        }
+    }
+
     func prepareStoredSubscriptionData() async throws {
+        try await prepareStoredSubscriptionData(datasetID: datasetID)
+    }
+
+    private func prepareStoredSubscriptionData(datasetID: UUID) async throws {
         guard usesPersistentStore, let subscriptionStore else { return }
         if let dataExchange, try await dataExchange.migrateLegacyIconReferences() {
             notifySubscriptionDataChanged()
             notifyTemplateDataChanged()
         }
-        let datasetID = AppPreferenceValues.datasetID(in: defaults)
         let backfillKey = PreferenceKey.lifetimePeriodBackfillCompleted(
             datasetID: datasetID
         )
@@ -218,9 +265,59 @@ final class AppServices {
         await removeOrphanedPaymentAttachments()
     }
 
+    func dateContextDidChange() {
+        dateContextRevision &+= 1
+        enqueueSubscriptionNotificationReconciliation()
+    }
+
     func notifySubscriptionDataChanged() {
         subscriptionDataVersion &+= 1
         enqueueSubscriptionNotificationReconciliation()
+    }
+
+    func cachedSubscriptionSnapshot(
+        referenceDate: LocalDate = .today
+    ) -> SubscriptionDataSnapshot? {
+        subscriptionSnapshotCache.cached(
+            for: subscriptionSnapshotKey(referenceDate: referenceDate)
+        )
+    }
+
+    func loadSubscriptionSnapshot(
+        referenceDate: LocalDate = .today,
+        forceRefresh: Bool = false
+    ) async throws -> SubscriptionDataSnapshot {
+        guard let subscriptionStore else { throw AppServicesError.storeUnavailable }
+        let key = subscriptionSnapshotKey(referenceDate: referenceDate)
+        return try await subscriptionSnapshotCache.snapshot(for: key, forceRefresh: forceRefresh) {
+            let (result, revision) = try await subscriptionStore.loadSnapshotSource()
+            return await SubscriptionDataSnapshot.make(
+                key: key,
+                storeRevision: revision,
+                subscriptions: result.subscriptions,
+                invalidRecordCount: result.invalidRecordCount
+            )
+        }
+    }
+
+    func releaseForegroundCaches() {
+        templateLibrary.releaseCachedContent()
+    }
+
+    func handleMemoryPressure() {
+        // The template library is live presentation state until the last window closes.
+        subscriptionSnapshotCache.release()
+        AppLog.lifecycle.info("Released cached subscription data after memory pressure")
+    }
+
+    private func subscriptionSnapshotKey(
+        referenceDate: LocalDate
+    ) -> SubscriptionSnapshotKey {
+        SubscriptionSnapshotKey(
+            datasetID: datasetID,
+            dataVersion: subscriptionDataVersion,
+            referenceDate: referenceDate
+        )
     }
 
     func enqueueSubscriptionNotificationReconciliation(
@@ -451,8 +548,13 @@ final class AppServices {
         let sequence = notificationReconciliationSequence
         let reconciliationTask = Task { @MainActor in
             await previousTask?.value
-            guard let subscriptionStore else { throw AppServicesError.storeUnavailable }
-            let subscriptions = try await subscriptionStore.fetchAll()
+            let snapshot = try await loadSubscriptionSnapshot(referenceDate: referenceDate)
+            // A newer commit queues its own pass. Never unschedule from an old or partial set.
+            guard snapshot.key == subscriptionSnapshotKey(referenceDate: referenceDate) else { return }
+            guard snapshot.invalidRecordCount == 0 else {
+                throw SubscriptionLoadError.invalidRecords(snapshot.invalidRecordCount)
+            }
+            let subscriptions = snapshot.subscriptions
             if let notificationReconciliationHandler {
                 await notificationReconciliationHandler(subscriptions, referenceDate)
             } else {

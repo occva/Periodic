@@ -48,6 +48,8 @@ final class WindowSession {
     private var reloadGeneration = 0
     private var reloadTask: Task<Void, Never>?
     private var reloadDataVersion: Int?
+    private var appliedSnapshotKey: SubscriptionSnapshotKey?
+    private var appliedDateContextRevision = 0
 
     init(
         referenceDate: LocalDate = .today,
@@ -257,15 +259,42 @@ final class WindowSession {
         overviewCurrency = nil
     }
 
+    func loadCachedDataIfAvailable(using services: AppServices) {
+        guard !hasLoadedSubscriptions,
+              let snapshot = services.cachedSubscriptionSnapshot(referenceDate: .today) else {
+            return
+        }
+        apply(snapshot)
+        appliedDateContextRevision = services.dateContextRevision
+        isLoading = false
+        hasLoadedSubscriptions = true
+    }
+
+    func cancelPendingWork() {
+        reloadGeneration &+= 1
+        reloadTask?.cancel()
+        reloadTask = nil
+        reloadDataVersion = nil
+        isLoading = false
+        paymentActivity.cancelPendingWork()
+        dashboard.cancelPendingWork()
+    }
+
     func loadInitialData(using services: AppServices) async {
+        loadCachedDataIfAvailable(using: services)
         var preparationError: PresentedError?
         do {
-            try await services.prepareStoredSubscriptionData()
-            try await services.prepareDevelopmentDataIfRequested()
+            try await services.prepareApplicationDataIfNeeded()
         } catch {
             preparationError = PresentedError(error, title: "无法准备订阅数据")
         }
-        await reload(using: services)
+        guard !Task.isCancelled else { return }
+        let dateChanged = appliedDateContextRevision != services.dateContextRevision
+        if dateChanged || loadError != nil || appliedSnapshotKey == nil
+            || appliedSnapshotKey != services.cachedSubscriptionSnapshot()?.key {
+            await reload(using: services, reason: dateChanged ? .dateContextChange : .dataChange)
+        }
+        guard !Task.isCancelled else { return }
         if let preparationError { loadError = preparationError }
     }
 
@@ -273,6 +302,7 @@ final class WindowSession {
         using services: AppServices,
         reason: ReloadReason = .dataChange
     ) async {
+        guard !Task.isCancelled else { return }
         let dataVersion = services.subscriptionDataVersion
         if reason == .dataChange,
            let reloadTask,
@@ -299,7 +329,7 @@ final class WindowSession {
         guard !Task.isCancelled, reloadGeneration == generation else { return }
         let nextReferenceDate = LocalDate.today
         exchangeRateRefreshRevision &+= 1
-        guard let store = services.subscriptionStore else {
+        guard services.subscriptionStore != nil else {
             if analytics.referenceDate != nextReferenceDate {
                 let items = items
                 let nextAnalytics = await Task.detached(priority: .userInitiated) {
@@ -322,34 +352,17 @@ final class WindowSession {
             if reloadGeneration == generation { isLoading = false }
         }
         do {
-            let result = try await store.loadSubscriptions()
-            let next = await Task.detached(priority: .userInitiated) {
-                let items = result.subscriptions.map(SubscriptionListItem.init(dto:))
-                return (
-                    items,
-                    SubscriptionAnalytics(
-                        items: items,
-                        referenceDate: nextReferenceDate
-                    )
-                )
-            }.value
-            guard !Task.isCancelled, reloadGeneration == generation else { return }
-            referenceDate = nextReferenceDate
-            subscriptions = result.subscriptions
-            items = next.0
-            analytics = next.1
-            invalidSubscriptionCount = result.invalidRecordCount
-            if let detailSubscriptionID,
-               !subscriptions.contains(where: { $0.id == detailSubscriptionID }) {
-                dismissDetails()
-            }
-            loadError = nil
-            if result.invalidRecordCount == 0 {
-                services.enqueueSubscriptionNotificationReconciliation(
-                    referenceDate: referenceDate
-                )
-            }
+            let dateRevision = services.dateContextRevision
+            let snapshot = try await services.loadSubscriptionSnapshot(
+                referenceDate: nextReferenceDate
+            )
+            guard !Task.isCancelled, reloadGeneration == generation,
+                  snapshot.key.dataVersion == services.subscriptionDataVersion,
+                  snapshot.key.datasetID == services.datasetID else { return }
+            apply(snapshot)
+            appliedDateContextRevision = dateRevision
         } catch {
+            guard !Task.isCancelled, reloadGeneration == generation else { return }
             if analytics.referenceDate != nextReferenceDate {
                 let items = items
                 let nextAnalytics = await Task.detached(priority: .userInitiated) {
@@ -367,6 +380,20 @@ final class WindowSession {
         }
         guard !Task.isCancelled, reloadGeneration == generation else { return }
         hasLoadedSubscriptions = true
+    }
+
+    private func apply(_ snapshot: SubscriptionDataSnapshot) {
+        appliedSnapshotKey = snapshot.key
+        referenceDate = snapshot.key.referenceDate
+        subscriptions = snapshot.subscriptions
+        items = snapshot.items
+        analytics = snapshot.analytics
+        invalidSubscriptionCount = snapshot.invalidRecordCount
+        if let detailSubscriptionID,
+           !subscriptions.contains(where: { $0.id == detailSubscriptionID }) {
+            dismissDetails()
+        }
+        loadError = nil
     }
 
     private func matchesSearch(_ item: SubscriptionListItem) -> Bool {

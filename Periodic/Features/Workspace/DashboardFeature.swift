@@ -6,17 +6,21 @@ import Observation
 final class DashboardFeature {
     private(set) var exchangeRateQuote: ExchangeRateQuote?
     private(set) var exchangeRateError: PresentedError?
-    private var generation = 0
     private var loadedRequest: DashboardExchangeRateRequest?
+    private let quoteTask = WorkspaceForegroundTask<ExchangeRateQuote>()
+
+    func cancelPendingWork() {
+        quoteTask.cancel()
+    }
 
     func loadExchangeRates(
         using client: FrankfurterExchangeRateClient,
         request: DashboardExchangeRateRequest
     ) async {
+        guard !Task.isCancelled else { return }
+        quoteTask.cancel()
         guard loadedRequest != request else { return }
 
-        generation &+= 1
-        let currentGeneration = generation
         let currencies = request.currencies
         guard !currencies.isEmpty else {
             exchangeRateQuote = nil
@@ -38,16 +42,19 @@ final class DashboardFeature {
         }
 
         do {
-            let quote = try await client.latestQuote(
-                baseCurrency: request.baseCurrency,
-                currencies: currencies
-            )
-            guard currentGeneration == generation else { return }
+            let quote = try await quoteTask.run {
+                try await client.latestQuote(
+                    baseCurrency: request.baseCurrency,
+                    currencies: currencies
+                )
+            }
             exchangeRateQuote = quote
             exchangeRateError = nil
             loadedRequest = request
+        } catch is CancellationError {
+            return
         } catch {
-            guard currentGeneration == generation else { return }
+            loadedRequest = nil
             exchangeRateQuote = nil
             exchangeRateError = PresentedError(error, title: "无法更新汇率")
         }

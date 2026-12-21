@@ -66,6 +66,39 @@ struct WorkspaceFeatureCacheTests {
         #expect(feature.cachedReport(year: reportYear, baseCurrency: .cny) != nil)
     }
 
+    @Test func paymentWindowsReuseMenuReadUntilStoreRevisionChangesOrUserRefreshes() async throws {
+        let services = AppServices(inMemory: true)
+        let store = try #require(services.subscriptionStore)
+        let today = LocalDate.today
+        let menu = MenuBarFeature()
+        await menu.reload(using: services, referenceDate: today, shouldLoadExchangeRates: false)
+        let first = PaymentActivityFeature()
+        await first.load(using: services, referenceDate: today)
+        #expect(first.hasLoaded)
+        #expect(await store.fullSubscriptionReadCount == 1)
+
+        // The store commit can land before the main actor publishes its data version.
+        let inputs = DevelopmentSubscriptionDataset.make(referenceDate: today, count: 8)
+        let history = DevelopmentSubscriptionDataset.makeHistory(for: inputs, referenceDate: today)
+        try await store.create(
+            inputs,
+            additionalPeriods: history.periods,
+            payments: history.payments,
+            recordsInitialPeriods: false
+        )
+        let reopened = PaymentActivityFeature()
+        await reopened.load(using: services, referenceDate: today)
+        #expect(Set(reopened.snapshot.items.map(\.id)) == Set(history.payments.map(\.id)))
+        #expect(await store.fullSubscriptionReadCount == 2)
+
+        let another = PaymentActivityFeature()
+        await another.load(using: services, referenceDate: today)
+        #expect(another.snapshot.items == reopened.snapshot.items)
+        #expect(await store.fullSubscriptionReadCount == 2)
+        await another.load(using: services, referenceDate: today, force: true)
+        #expect(await store.fullSubscriptionReadCount == 3)
+    }
+
     @Test func paymentActivityCacheInvalidatesWhenReferenceDateChanges() async throws {
         let services = AppServices(inMemory: true)
         let feature = PaymentActivityFeature()
@@ -84,6 +117,56 @@ struct WorkspaceFeatureCacheTests {
         #expect(feature.snapshot.referenceDate == secondDate)
         #expect(feature.snapshotRevision == firstRevision + 1)
         #expect(feature.cachedTimelineLayout(subscriptionIDs: [], referenceDate: firstDate) == nil)
+    }
+
+    @Test func cancellingPendingPaymentReloadLeavesSnapshotAvailableForRetry() async throws {
+        let services = AppServices(inMemory: true)
+        let feature = PaymentActivityFeature()
+        let initial = try LocalDate(iso8601Text: "2026-11-27")
+        let next = try LocalDate(iso8601Text: "2026-11-28")
+        await feature.load(using: services, referenceDate: initial)
+        let revision = feature.snapshotRevision
+        let request = feature.loadRequest(using: services, referenceDate: next)
+
+        let reload = feature.reload(using: services, request: request)
+        feature.cancelPendingWork()
+        await reload.value
+
+        #expect(!feature.isLoading)
+        #expect(feature.error == nil)
+        #expect(feature.snapshotRevision == revision)
+        #expect(feature.snapshot.referenceDate == initial)
+        await feature.load(using: services, request: request)
+        #expect(feature.snapshot.referenceDate == next)
+    }
+
+    @Test func cancelledReportDoesNotClearPreviouslyCachedQuote() async throws {
+        let feature = PaymentActivityFeature()
+        let quote = ExchangeRateQuote(
+            baseCurrency: .cny,
+            date: "2026-11-27",
+            ratesPerBaseUnit: [.cny: 1],
+            isStale: false,
+            source: .identity
+        )
+        _ = try await feature.report(year: 2026, baseCurrency: .cny, exchangeRateQuote: quote)
+        let task = Task { @MainActor in
+            try await feature.report(
+                year: 2025,
+                baseCurrency: .usd,
+                exchangeRateQuote: ExchangeRateQuote(
+                    baseCurrency: .usd,
+                    date: quote.date,
+                    ratesPerBaseUnit: [.usd: 1],
+                    isStale: false,
+                    source: .identity
+                )
+            )
+        }
+        task.cancel()
+        await #expect(throws: CancellationError.self) { try await task.value }
+        #expect(feature.cachedReport(year: 2026, baseCurrency: .cny) != nil)
+        #expect(feature.cachedReport(year: 2025, baseCurrency: .usd) == nil)
     }
 
     @Test func cancelledPaymentTimelineRequestDoesNotPublishCache() async throws {
@@ -127,6 +210,39 @@ struct WorkspaceFeatureCacheTests {
         await feature.loadExchangeRates(using: client, request: secondRequest)
 
         #expect(feature.exchangeRateQuote?.date == secondDate.displayText)
+    }
+
+    @Test func cancelledDashboardLoadDoesNotPublishSharedQuote() async throws {
+        let feature = DashboardFeature()
+        let (started, start) = AsyncStream<Void>.makeStream()
+        let (blocked, release) = AsyncStream<Void>.makeStream()
+        let client = FrankfurterExchangeRateClient(cacheURL: nil) { _ in
+            start.finish()
+            for await _ in blocked {}
+            try Task.checkCancellation()
+            return .init(
+                data: Data(#"[{"date":"2026-11-27","base":"CNY","quote":"USD","rate":0.14}]"#.utf8),
+                statusCode: 200
+            )
+        }
+        let request = DashboardExchangeRateRequest(
+            baseCurrency: .cny,
+            currencies: [.usd],
+            referenceDate: .today,
+            refreshRevision: 1
+        )
+        let load = Task { @MainActor in
+            await feature.loadExchangeRates(using: client, request: request)
+        }
+        for await _ in started {}
+        load.cancel()
+        release.finish()
+        await load.value
+        #expect(feature.exchangeRateQuote == nil)
+        #expect(feature.exchangeRateError == nil)
+
+        let quote = try await client.latestQuote(baseCurrency: .cny, currencies: [.usd])
+        #expect(quote.ratesPerBaseUnit[.usd] == Decimal(string: "0.14"))
     }
 
     @Test func staleIconDataTaskCannotRemoveNewerTask() {
@@ -173,6 +289,27 @@ struct WorkspaceFeatureCacheTests {
         await feature.load(using: services, force: true)
         #expect(feature.userTemplates.map(\.name) == ["Cached Template"])
         #expect(feature.sortedTemplates.contains { $0.name == "Cached Template" })
+    }
+
+    @Test func templateCommitAfterCloseWaitsForNextPresentationToReload() async throws {
+        let services = AppServices(inMemory: true)
+        let library = services.templateLibrary
+        await library.load(using: services)
+        let input = ServiceTemplateInput(
+            id: UUID(), expectedRevision: nil, name: "Saved after close", aliases: [],
+            category: .tools, customCategoryID: nil, symbolName: "calendar",
+            iconResourceName: nil, iconURLString: nil, suggestedBillingKind: .recurring,
+            suggestedCycleMonths: 1, suggestedMoney: nil, currency: .cny
+        )
+        let save = Task { try await services.templateMutations.saveTemplate(input) }
+        services.releaseForegroundCaches()
+        try await save.value
+        let staleLoad = Task { await library.load(using: services) }
+        staleLoad.cancel()
+        await staleLoad.value
+        #expect(library.sortedTemplates.isEmpty)
+        await library.load(using: services)
+        #expect(library.userTemplates.map(\.name) == [input.name])
     }
 
     @Test func templateLibrarySortsVPSProvidersAlphabetically() async {

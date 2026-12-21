@@ -22,7 +22,24 @@ final class TemplateLibraryFeature {
         builtinTemplates + userTemplates
     }
 
+    func releaseCachedContent() {
+        generation &+= 1
+        loadTask?.cancel()
+        loadTask = nil
+        userTemplates = []
+        customCategories = []
+        builtinTemplates = []
+        sortedTemplates = []
+        builtinCategoryAssignments = [:]
+        isLoading = false
+        hasLoaded = false
+        loadedDataVersion = nil
+        loadingDataVersion = nil
+        error = nil
+    }
+
     func load(using services: AppServices, force: Bool = false) async {
+        guard !Task.isCancelled else { return }
         let dataVersion = services.templateDataVersion
         if !force, hasLoaded, loadedDataVersion == dataVersion {
             return

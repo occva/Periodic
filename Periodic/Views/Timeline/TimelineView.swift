@@ -123,13 +123,7 @@ struct TimelineView: View {
     }
 
     private func reloadPaymentTimeline() {
-        Task {
-            await paymentFeature.load(
-                using: services,
-                request: paymentActivityLoadRequest,
-                force: true
-            )
-        }
+        paymentFeature.reload(using: services, request: paymentActivityLoadRequest)
     }
 
     private var upcomingSection: some View {

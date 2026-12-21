@@ -58,7 +58,19 @@ actor SubscriptionStore: ModelActor {
         return result.subscriptions
     }
 
+    #if DEBUG || TEST_SUPPORT
+    private(set) var fullSubscriptionReadCount = 0
+    #endif
+
+    // Both reads run on the same serial store executor without a suspension point.
+    func loadSnapshotSource() throws -> (result: SubscriptionLoadResult, revision: Int64) {
+        try (loadSubscriptions(), DatasetRevisionPersistence.current(in: modelContext))
+    }
+
     func loadSubscriptions(id: UUID? = nil) throws -> SubscriptionLoadResult {
+        #if DEBUG || TEST_SUPPORT
+        if id == nil { fullSubscriptionReadCount += 1 }
+        #endif
         var descriptor = FetchDescriptor<SubscriptionRecord>(
             sortBy: [SortDescriptor(\.createdAt, order: .forward)]
         )

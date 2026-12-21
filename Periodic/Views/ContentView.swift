@@ -1,21 +1,38 @@
 import SwiftUI
 
 struct ContentView: View {
-    @Environment(AppServices.self) private var services
-    @Environment(AppWindowRouter.self) private var windowRouter
-    @Environment(\.scenePhase) private var scenePhase
+    private struct LoadRequest: Equatable {
+        let dataVersion: Int
+        let dateContextRevision: Int
+    }
+
     @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
     @SceneStorage("window.instanceID") private var windowIDText = UUID().uuidString
-    @SceneStorage("window.destination") private var destinationID =
-        AppPreferenceValues.defaultDestination.rawValue
     @SceneStorage("window.sidebarVisible") private var sidebarVisible = true
-    @State private var session = WindowSession(
-        timelineRange: AppPreferenceValues.defaultTimelineRange
-    )
+    @State private var destinationID: String
+    @State private var session: WindowSession
     @State private var pendingTemplatePreset: SubscriptionTemplatePreset?
     @State private var pendingWindowRoute: MainWindowRoute?
     @State private var mcpApprovalOperation: MCPMutationOperation?
-    @State private var hasAppliedDefaultDestination = false
+
+    private let services: AppServices
+    private let windowRouter: AppWindowRouter
+
+    init(services: AppServices, windowRouter: AppWindowRouter) {
+        self.services = services
+        self.windowRouter = windowRouter
+        let pendingRoute = windowRouter.pendingNewWindowRoute
+        let initialSession = WindowSession(
+            timelineRange: AppPreferenceValues.defaultTimelineRange
+        )
+        initialSession.dueHorizon = pendingRoute?.dueHorizon ?? .fifteenDays
+        initialSession.loadCachedDataIfAvailable(using: services)
+        _destinationID = State(
+            initialValue: (pendingRoute?.destination ?? AppPreferenceValues.defaultDestination)
+                .rawValue
+        )
+        _session = State(initialValue: initialSession)
+    }
 
     private var windowID: UUID {
         UUID(uuidString: windowIDText) ?? UUID()
@@ -248,45 +265,16 @@ struct ContentView: View {
         .sheet(item: $mcpApprovalOperation) { operation in
             MCPApprovalView(operation: operation)
         }
-        .task {
-            applyDefaultDestinationIfNeeded()
+        .task(id: LoadRequest(
+            dataVersion: services.subscriptionDataVersion,
+            dateContextRevision: services.dateContextRevision
+        )) {
             await session.loadInitialData(using: services)
+            guard !Task.isCancelled else { return }
             applyPendingWindowRoute()
-            receiveNotificationSelection()
-        }
-        .onChange(of: services.subscriptionDataVersion) { _, _ in
-            Task { @MainActor in
-                await session.reload(using: services)
-                applyPendingWindowRoute()
-            }
         }
         .onChange(of: windowRouter.routeRevision) { _, _ in
             receiveWindowRoute()
-        }
-        .onChange(of: services.subscriptionNotifications.selection.subscriptionID) { _, _ in
-            receiveNotificationSelection()
-        }
-        .onChange(of: scenePhase) { _, phase in
-            if phase == .active {
-                Task { @MainActor in
-                    await session.reload(using: services, reason: .dateContextChange)
-                }
-            }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in
-            Task { @MainActor in
-                await session.reload(using: services, reason: .dateContextChange)
-            }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .NSSystemClockDidChange)) { _ in
-            Task { @MainActor in
-                await session.reload(using: services, reason: .dateContextChange)
-            }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .NSSystemTimeZoneDidChange)) { _ in
-            Task { @MainActor in
-                await session.reload(using: services, reason: .dateContextChange)
-            }
         }
         .errorAlert(
             Binding(
@@ -298,12 +286,9 @@ struct ContentView: View {
             AppLog.lifecycle.info("Main window appeared")
             receiveWindowRoute()
         }
-    }
-
-    private func applyDefaultDestinationIfNeeded() {
-        guard !hasAppliedDefaultDestination else { return }
-        destinationID = AppPreferenceValues.defaultDestination.rawValue
-        hasAppliedDefaultDestination = true
+        .onDisappear {
+            session.cancelPendingWork()
+        }
     }
 
     private func receiveWindowRoute() {
@@ -312,15 +297,7 @@ struct ContentView: View {
         applyPendingWindowRoute()
     }
 
-    private func receiveNotificationSelection() {
-        guard let id = services.subscriptionNotifications.selection.consume() else { return }
-        pendingWindowRoute = .subscriptionDetails(id)
-        applyPendingWindowRoute()
-    }
-
-
     private func applyPendingWindowRoute() {
-        applyDefaultDestinationIfNeeded()
         guard let route = pendingWindowRoute else { return }
         switch route {
         case .dashboard(let dueHorizon):
@@ -369,7 +346,9 @@ private enum ContentViewError: LocalizedError {
 }
 
 #Preview {
-    ContentView()
-        .environment(AppServices())
-        .environment(AppWindowRouter())
+    let services = AppServices()
+    let windowRouter = AppWindowRouter()
+    ContentView(services: services, windowRouter: windowRouter)
+        .environment(services)
+        .environment(windowRouter)
 }
