@@ -2,7 +2,8 @@ import Charts
 import SwiftUI
 
 struct SubscriptionCurrentPeriodProgressView: View {
-    let analytics: SubscriptionDetailAnalytics
+    @Environment(\.locale) private var locale
+    let period: DetailCurrentPeriod
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -10,43 +11,43 @@ struct SubscriptionCurrentPeriodProgressView: View {
                 Text(AppLocalization.string("当前周期"))
                     .font(.headline)
                 Spacer()
-                if let progress = analytics.currentPeriodProgress {
-                    let urgency = PeriodUrgency(progress: progress)
+                if case let .active(countdown) = period {
+                    let percentage = countdown.remainingRatio.formatted(
+                        .percent.precision(.significantDigits(1...2)).locale(locale)
+                    )
                     HStack(spacing: 8) {
-                        Text(urgency.title)
+                        Text(countdown.remainingDays == 1
+                            ? AppLocalization.string("还有 1 天")
+                            : AppLocalization.format("还有 %d 天", countdown.remainingDays))
                             .fontWeight(.medium)
-                        Text(urgency.remaining, format: .percent.precision(.fractionLength(0)))
-                            .monospacedDigit()
+                        Text(AppLocalization.format("%@，剩余 %@", countdown.urgencyTitle, percentage))
                     }
                     .font(.callout)
+                    .monospacedDigit()
                     .foregroundStyle(.secondary)
-                    .accessibilityElement(children: .combine)
-                    .accessibilityLabel(AppLocalization.format(
-                        "%@，剩余 %d%%",
-                        urgency.title,
-                        Int(urgency.remaining * 100)
-                    ))
                 }
             }
-            if let start = analytics.subscription.periodStart,
-               let end = analytics.subscription.expiry,
-               let progress = analytics.currentPeriodProgress {
-                let urgency = PeriodUrgency(progress: progress)
-                ProgressView(value: progress)
-                    .tint(urgency.color)
+            switch period {
+            case .active(let countdown):
+                ProgressView(value: countdown.remainingRatio)
+                    .tint(countdown.urgencyColor)
+                    .accessibilityHidden(true)
                 HStack {
-                    Text(start.displayText)
+                    Text(countdown.start.displayText)
                     Spacer()
-                    Text(end.displayText)
+                    Text(countdown.end.displayText)
                 }
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .monospacedDigit()
-            } else {
-                Text(AppLocalization.string("当前订阅没有完整的开始和到期日期。"))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, minHeight: 52, alignment: .center)
+            case .upcoming(let start):
+                status(AppLocalization.format("首个周期将于 %@ 开始。", start.displayText))
+            case .gap(let nextStart):
+                status(AppLocalization.format("今天没有生效的周期，下一期将于 %@ 开始。", nextStart.displayText))
+            case .ended(let end):
+                status(AppLocalization.format("最近一期已于 %@ 结束。", end.displayText))
+            case .unavailable:
+                status(AppLocalization.string("暂无可确定当前周期的记录。"))
             }
         }
         .padding(20)
@@ -54,17 +55,19 @@ struct SubscriptionCurrentPeriodProgressView: View {
         .glassEffect(.regular, in: .rect(cornerRadius: 16))
         .accessibilityElement(children: .combine)
     }
-}
-private struct PeriodUrgency {
-    let remaining: Double
 
-    init(progress: Double) {
-        remaining = max(0, min(1, 1 - progress))
+    private func status(_ text: String) -> some View {
+        Text(text)
+            .font(.callout)
+            .foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity, minHeight: 52, alignment: .center)
     }
+}
 
-    var title: String {
-        let key = switch remaining {
-        case 0: "到期"
+private extension DetailCurrentPeriod.Countdown {
+    var urgencyTitle: String {
+        if remainingDays == 0 { return AppLocalization.string("今天到期") }
+        let key = switch remainingRatio {
         case ...0.10: "临近到期"
         case ...0.30: "紧张"
         default: "充足"
@@ -72,16 +75,15 @@ private struct PeriodUrgency {
         return AppLocalization.string(key)
     }
 
-    var color: Color {
-        switch remaining {
-        case 0: Color(red: 229 / 255, green: 57 / 255, blue: 53 / 255)
+    var urgencyColor: Color {
+        if remainingDays == 0 { return Color(red: 229 / 255, green: 57 / 255, blue: 53 / 255) }
+        return switch remainingRatio {
         case ...0.10: Color(red: 245 / 255, green: 108 / 255, blue: 108 / 255)
         case ...0.30: Color(red: 255 / 255, green: 187 / 255, blue: 68 / 255)
         default: Color(red: 54 / 255, green: 207 / 255, blue: 201 / 255)
         }
     }
 }
-
 
 struct SubscriptionPaymentTrendView: View {
     @Environment(\.currencyDisplayStyle) private var currencyDisplayStyle

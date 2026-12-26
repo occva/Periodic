@@ -72,11 +72,13 @@ extension MCPMutationCoordinator {
                 iconURLString: current.subscription.iconURLString
             )
             try validateSubscription(input)
+            let coverage = arguments.historyPolicy == "appendPeriodRecord" && input.billingKind == .recurring
+                ? current.extendedCoverage(start: input.periodStart, end: input.expiry) : nil
             return MCPMutationPlan(
                 summary: "更新订阅“\(current.subscription.name)”",
                 beforeDetails: subscriptionDetails(current.subscription),
                 afterDetails: applyingIconIntent(
-                    to: subscriptionDetails(input),
+                    to: subscriptionDetails(input, coverage: coverage),
                     arguments: arguments
                 ),
                 impactDetails: [
@@ -122,7 +124,8 @@ extension MCPMutationCoordinator {
                     "将更新当前订阅日期。",
                     "将创建一条 renewal 周期记录和一条 renewal 付款记录。"
                 ],
-                sourceRevision: nil
+                sourceRevision: nil,
+                renewalRequest: request
             )
         case .prepareDeleteSubscriptions:
             let targets = try await deletionTargets(arguments)
@@ -156,14 +159,19 @@ extension MCPMutationCoordinator {
                 sourceRevision: nil
             )
         case .prepareCreatePeriod:
-            let subscription = try await checkedSubscription(arguments, expectedField: .expectedSubscriptionRevision)
-            let input = try makePeriodInput(arguments, id: UUID(), subscriptionID: subscription.id)
+            let current = try await checkedDetail(arguments, expectedField: .expectedSubscriptionRevision)
+            let input = try makePeriodInput(arguments, id: UUID(), subscriptionID: current.subscription.id)
             try validatePeriod(input)
             let payment = try authorizedLinkedPayment(arguments.payment, context: context)
+            var impacts = ["父订阅 revision 将更新。"]
+            if input.billingKind == .recurring,
+               let coverage = current.extendedCoverage(start: input.start, end: input.end) {
+                impacts.append("订阅有效期将更新为 \(coverage.start.iso8601Text) 至 \(coverage.end.iso8601Text)。")
+            }
             return MCPMutationPlan(
-                summary: "为“\(subscription.name)”新增周期",
+                summary: "为“\(current.subscription.name)”新增周期",
                 afterDetails: periodDetails(input) + linkedPaymentDetails(payment),
-                impactDetails: ["父订阅 revision 将更新。"] + linkedPaymentImpact(payment, initial: false),
+                impactDetails: impacts + linkedPaymentImpact(payment, initial: false),
                 sourceRevision: nil
             )
         case .prepareUpdatePeriod, .prepareDeletePeriod:
@@ -361,6 +369,13 @@ extension MCPMutationCoordinator {
         _ arguments: MCPMutationArguments,
         expectedField: SubscriptionRevisionField = .expectedRevision
     ) async throws -> SubscriptionDTO {
+        try await checkedDetail(arguments, expectedField: expectedField).subscription
+    }
+
+    private func checkedDetail(
+        _ arguments: MCPMutationArguments,
+        expectedField: SubscriptionRevisionField
+    ) async throws -> SubscriptionDetailSnapshot {
         let id = try arguments.require(arguments.subscriptionID, field: "subscriptionID")
         let expected: Int64 = try arguments.require(
             expectedField == .expectedRevision
@@ -368,8 +383,8 @@ extension MCPMutationCoordinator {
                 : arguments.expectedSubscriptionRevision,
             field: expectedField == .expectedRevision ? "expectedRevision" : "expectedSubscriptionRevision"
         )
-        let current = try await subscription(id: id).subscription
-        try requireRevision(current.revision, expected: expected)
+        let current = try await subscription(id: id)
+        try requireRevision(current.subscription.revision, expected: expected)
         return current
     }
 

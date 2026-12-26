@@ -237,6 +237,38 @@ struct SubscriptionDomainTests {
         #expect(january31.addingMonths(13)?.displayText == "2029/02/28")
     }
 
+    @Test(arguments: ["2028-01-20", "2028-01-31"])
+    func manualRenewalExtendsFromExpiryThroughLeapDay(referenceDate: String) throws {
+        let expiry = try LocalDate(iso8601Text: "2028-01-31")
+        let subscription = makeRenewingSubscription(expiry: expiry, automaticallyRenews: false)
+        let preview = try SubscriptionRenewalRule.preview(
+            subscription: subscription, referenceDate: LocalDate(iso8601Text: referenceDate)
+        )
+        #expect(preview.nextStart == expiry)
+        #expect(preview.nextExpiry.iso8601Text == "2028-02-29")
+        let quarterly = try SubscriptionRenewalRule.preview(
+            subscription: subscription, referenceDate: LocalDate(iso8601Text: referenceDate), cycleMonths: 3
+        )
+        #expect(quarterly.nextStart == expiry)
+        #expect(quarterly.nextExpiry.iso8601Text == "2028-04-30")
+    }
+
+    @Test func expiredManualRenewalRestartsTodayWhileAutomaticRenewalFollowsPreviousPeriod() throws {
+        let expiry = try LocalDate(iso8601Text: "2027-12-31")
+        let today = try LocalDate(iso8601Text: "2028-01-31")
+        let manual = try SubscriptionRenewalRule.preview(
+            subscription: makeRenewingSubscription(expiry: expiry, automaticallyRenews: false),
+            referenceDate: today
+        )
+        #expect(manual.nextStart == today)
+        #expect(manual.nextExpiry.iso8601Text == "2028-02-28")
+        let automatic = try SubscriptionRenewalRule.preview(
+            subscription: makeRenewingSubscription(expiry: expiry), referenceDate: today
+        )
+        #expect(automatic.nextStart.iso8601Text == "2028-01-01")
+        #expect(automatic.nextExpiry == today)
+    }
+
     @Test func automaticRenewalBecomesConfirmableOnExpiryDay() throws {
         let expiry = LocalDate.today
         let subscription = makeRenewingSubscription(expiry: expiry)
@@ -724,7 +756,7 @@ struct SubscriptionDomainTests {
         let updated = try #require(try await store.fetchAll().first)
         let periods = try await store.fetchPeriods(for: current.id)
 
-        #expect(updated.periodStart == preview.nextStart)
+        #expect(updated.periodStart == current.periodStart)
         #expect(updated.expiry == preview.nextExpiry)
         #expect(updated.cycleMonths == 1)
         #expect(updated.money == Money(minorUnits: 2_000, currency: .usd))
@@ -732,6 +764,8 @@ struct SubscriptionDomainTests {
         #expect(periods.count == 2)
         #expect(periods.first?.source == .initial)
         #expect(periods.last?.source == .renewal)
+        #expect(periods.last?.start == preview.nextStart)
+        #expect(periods.last?.end == preview.nextExpiry)
         #expect(periods.last?.cycleMonths == 3)
         #expect(periods.last?.money == Money(minorUnits: 5_400, currency: .usd))
         let payments = try await store.fetchPayments(for: current.id)
@@ -792,6 +826,17 @@ struct SubscriptionDomainTests {
         #expect(!updated.automaticallyRenews)
         #expect(updated.expiry == expiry)
         #expect(updated.revision == current.revision + 1)
+        await #expect(throws: SubscriptionRenewalRule.RuleError.self) {
+            try await store.markAutomaticRenewalNotRenewed(
+                SubscriptionNonRenewalRequest(
+                    subscriptionID: updated.id,
+                    expectedRevision: updated.revision,
+                    expectedExpiry: expiry
+                ),
+                referenceDate: expiry
+            )
+        }
+        #expect(try await store.fetchAll().first?.revision == updated.revision)
         #expect(try await store.fetchPeriods(for: current.id) == periodsBefore)
     }
 

@@ -89,22 +89,24 @@ struct SubscriptionDetailHeaderView: View {
 
     @ViewBuilder
     private var renewalActions: some View {
-        if subscription.automaticallyRenews {
-            if canConfirmRenewal {
+        if canConfirmRenewal {
+            if subscription.automaticallyRenews {
                 Button(AppLocalization.string("未续费"), action: onMarkNotRenewed)
                     .disabled(isConfirmingRenewal)
                     .buttonStyle(.glass)
-
-                Button(AppLocalization.string("已续费"), action: onConfirmRenewal)
-                .disabled(isConfirmingRenewal)
-                .buttonStyle(.glassProminent)
-                .accessibilityHint("更新当前周期并添加续费周期和消费记录")
-            } else {
-                Text(AppLocalization.string(subscription.sharing == nil
-                    ? "服务商自动续费"
-                    : "拼车续期确认"))
-                    .foregroundStyle(.secondary)
             }
+            Button(
+                AppLocalization.string(subscription.automaticallyRenews ? "已续费" : "续费"),
+                action: onConfirmRenewal
+            )
+            .disabled(isConfirmingRenewal)
+            .buttonStyle(.glassProminent)
+            .accessibilityHint("更新当前周期并添加续费周期和消费记录")
+        } else if subscription.automaticallyRenews {
+            Text(AppLocalization.string(subscription.sharing == nil
+                ? "服务商自动续费"
+                : "拼车续期确认"))
+                .foregroundStyle(.secondary)
         }
     }
 }

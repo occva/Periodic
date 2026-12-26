@@ -143,6 +143,7 @@ struct ContentView: View {
             if let subscription = session.detailSubscription {
                 SubscriptionDetailView(
                     subscription: subscription,
+                    referenceDate: session.referenceDate,
                     availableSubscriptions: session.subscriptions,
                     onEditSubscription: {
                         session.dismissDetails()

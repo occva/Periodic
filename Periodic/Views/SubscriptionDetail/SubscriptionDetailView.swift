@@ -23,6 +23,7 @@ struct SubscriptionDetailView: View {
     @Environment(\.currencyDisplayStyle) private var currencyDisplayStyle
 
     let subscription: SubscriptionDTO
+    let referenceDate: LocalDate
     let availableSubscriptions: [SubscriptionDTO]
     let onEditSubscription: @MainActor () -> Void
     let onOpenSubscription: @MainActor (UUID) -> Void
@@ -53,7 +54,7 @@ struct SubscriptionDetailView: View {
     @State private var paymentPendingDeletion: SubscriptionPaymentDTO?
     @State private var isDeletingPayment = false
     @State private var isConfirmingRenewal = false
-    @State private var isPresentingRenewalOptions = false
+    @State private var renewalActionPreview: SubscriptionRenewalPreview?
     @State private var isPresentingNonRenewalConfirmation = false
     @State private var renewalEditorPreview: SubscriptionRenewalPreview?
     @State private var error: PresentedError?
@@ -113,7 +114,7 @@ struct SubscriptionDetailView: View {
                 canConfirmRenewal: renewalPreview != nil,
                 isConfirmingRenewal: isConfirmingRenewal,
                 onMarkNotRenewed: { isPresentingNonRenewalConfirmation = true },
-                onConfirmRenewal: { isPresentingRenewalOptions = true },
+                onConfirmRenewal: { renewalActionPreview = renewalPreview },
                 onEditSubscription: onEditSubscription
             )
             .disabled(periodDraft != nil || isSavingPeriod || isDeletingPeriod || isDeletingPayment || isEditingSharing)
@@ -180,16 +181,18 @@ struct SubscriptionDetailView: View {
         .errorAlert($error)
         .confirmationDialog(
             "选择续费方式",
-            isPresented: $isPresentingRenewalOptions,
-            titleVisibility: .visible
-        ) {
-            Button("按当前周期续费") { confirmRenewalWithCurrentTerms() }
-            Button("自定义续费…") { renewalEditorPreview = renewalPreview }
+            isPresented: Binding(
+                get: { renewalActionPreview != nil },
+                set: { if !$0 { renewalActionPreview = nil } }
+            ),
+            titleVisibility: .visible,
+            presenting: renewalActionPreview
+        ) { preview in
+            Button("按当前周期续费") { confirmRenewalWithCurrentTerms(preview) }
+            Button("自定义续费…") { renewalEditorPreview = preview }
             Button("取消", role: .cancel) {}
-        } message: {
-            if let renewalPreview {
-                Text(renewalPreview.currentTermsDescription(style: currencyDisplayStyle))
-            }
+        } message: { preview in
+            Text(preview.currentTermsDescription(style: currencyDisplayStyle))
         }
         .confirmationDialog(
             "确认本期未续费？",
@@ -267,7 +270,7 @@ struct SubscriptionDetailView: View {
             subscription: currentSubscription,
             periods: periods,
             payments: payments,
-            referenceDate: .today
+            referenceDate: referenceDate
         )
     }
 
@@ -276,7 +279,9 @@ struct SubscriptionDetailView: View {
         return GlassEffectContainer(spacing: 0) {
             VStack(alignment: .leading, spacing: 16) {
                 SubscriptionDetailSummaryView(analytics: analytics)
-                SubscriptionCurrentPeriodProgressView(analytics: analytics)
+                if analytics.subscription.billingKind == .recurring {
+                    SubscriptionCurrentPeriodProgressView(period: analytics.currentPeriod)
+                }
                 SubscriptionPaymentTrendView(analytics: analytics)
             }
         }
@@ -566,10 +571,9 @@ struct SubscriptionDetailView: View {
         )
     }
 
-    private func confirmRenewalWithCurrentTerms() {
-        guard let renewalPreview else { return }
+    private func confirmRenewalWithCurrentTerms(_ preview: SubscriptionRenewalPreview) {
         isConfirmingRenewal = true
-        let request = renewalPreview.currentTermsRequest(paymentDate: .today)
+        let request = preview.currentTermsRequest(paymentDate: .today)
         Task { @MainActor in
             do {
                 try await confirmAutomaticRenewal(request)
@@ -583,7 +587,7 @@ struct SubscriptionDetailView: View {
     }
 
     private func markAsNotRenewed() {
-        guard let renewalPreview else { return }
+        guard currentSubscription.automaticallyRenews, let renewalPreview else { return }
         isConfirmingRenewal = true
         let request = SubscriptionNonRenewalRequest(
             subscriptionID: currentSubscription.id,

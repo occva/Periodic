@@ -16,6 +16,24 @@ struct DetailMonthlyPaymentPoint: Identifiable, Equatable, Sendable {
     let paymentCount: Int
 }
 
+enum DetailCurrentPeriod: Equatable, Sendable {
+    struct Countdown: Equatable, Sendable {
+        let start: LocalDate
+        let end: LocalDate
+        let remainingDays: Int
+
+        // Expiry is zero days away on the final day, which still counts as covered.
+        var remainingRatio: Double {
+            Double(remainingDays + 1) / Double(end.dayNumber - start.dayNumber + 1)
+        }
+    }
+
+    case active(Countdown)
+    case upcoming(start: LocalDate)
+    case gap(nextStart: LocalDate)
+    case ended(end: LocalDate)
+    case unavailable
+}
 
 struct SubscriptionDetailAnalytics: Sendable {
     let subscription: SubscriptionDTO
@@ -24,6 +42,13 @@ struct SubscriptionDetailAnalytics: Sendable {
     let referenceDate: LocalDate
 
     var firstManagedDate: LocalDate {
+        if subscription.billingKind == .recurring, let start = subscription.periodStart {
+            return start
+        }
+        return firstHistoricalDate
+    }
+
+    private var firstHistoricalDate: LocalDate {
         var earliest = LocalDate(subscription.createdAt)
         if let periodStart = subscription.periodStart, periodStart < earliest {
             earliest = periodStart
@@ -110,15 +135,42 @@ struct SubscriptionDetailAnalytics: Sendable {
         }
     }
 
-    var currentPeriodProgress: Double? {
-        guard let start = subscription.periodStart,
-              let end = subscription.expiry,
-              end >= start else {
-            return nil
+    var currentPeriod: DetailCurrentPeriod {
+        guard subscription.billingKind == .recurring else { return .unavailable }
+        var active: DetailCurrentPeriod.Countdown?
+        var previousEnd: LocalDate?
+        var nextStart: LocalDate?
+
+        func consider(start: LocalDate, end: LocalDate) {
+            if start > referenceDate {
+                nextStart = min(nextStart ?? start, start)
+            } else if end < referenceDate {
+                previousEnd = max(previousEnd ?? end, end)
+            } else {
+                // On a shared day the new cycle wins. Equal starts prefer the later end.
+                if let active, (start, end) <= (active.start, active.end) { return }
+                active = .init(start: start, end: end, remainingDays: end.dayNumber - referenceDate.dayNumber)
+            }
         }
-        let totalDays = max(1, end.dayNumber - start.dayNumber + 1)
-        let usedDays = min(max(referenceDate.dayNumber - start.dayNumber + 1, 0), totalDays)
-        return Double(usedDays) / Double(totalDays)
+
+        for period in periods where period.subscriptionID == subscription.id && period.billingKind == .recurring {
+            guard let end = period.end, end >= period.start else { continue }
+            consider(start: period.start, end: end)
+        }
+
+        // A history-free copy can use either supported single-cycle end convention.
+        if periods.isEmpty, let start = subscription.periodStart, let end = subscription.expiry,
+           let months = subscription.cycleMonths, months > 0, let anniversary = start.addingMonths(months),
+           end == anniversary || end == anniversary.addingDays(-1) {
+            consider(start: start, end: end)
+        }
+
+        if let active { return .active(active) }
+        if let nextStart {
+            return previousEnd == nil ? .upcoming(start: nextStart) : .gap(nextStart: nextStart)
+        }
+        if let previousEnd { return .ended(end: previousEnd) }
+        return .unavailable
     }
 
     var paymentCurrencies: [CurrencyCode] {
@@ -128,7 +180,7 @@ struct SubscriptionDetailAnalytics: Sendable {
     }
 
     func monthlyPaymentPoints(currency: CurrencyCode) -> [DetailMonthlyPaymentPoint] {
-        let firstSubscriptionMonth = CalendarMonth(containing: firstManagedDate)
+        let firstSubscriptionMonth = CalendarMonth(containing: firstHistoricalDate)
         let currentYearStart = CalendarMonth(year: referenceDate.year, month: 1)
         let finalMonth = CalendarMonth(year: referenceDate.year, month: 12)
         let firstSubscriptionIndex = firstSubscriptionMonth.year * 12

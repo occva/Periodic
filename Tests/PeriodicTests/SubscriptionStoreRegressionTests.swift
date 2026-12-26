@@ -335,6 +335,75 @@ struct SubscriptionStoreRegressionTests {
         #expect(try persistedState(fixture.container) == before)
     }
 
+    @Test func insertingMissingPeriodConnectsTwoChainsWithoutCrossingAGap() async throws {
+        let fixture = try makeFixture()
+        let input = makeSubscription()
+        _ = try await fixture.store.create(input)
+        let later = makePeriod(subscriptionID: input.id, startDay: 20_060)
+        let separate = makePeriod(subscriptionID: input.id, startDay: 20_091)
+        let bridge = makePeriod(subscriptionID: input.id, startDay: 20_030)
+        try await fixture.store.addPeriod(.init(period: later, expectedSubscriptionRevision: 1))
+        try await fixture.store.addPeriod(.init(period: separate, expectedSubscriptionRevision: 2))
+        let before = try await fixture.store.fetchDetail(for: input.id)
+        #expect(before.subscription.expiry == input.expiry)
+        let draft = SubscriptionPeriodAddInput(period: bridge, expectedSubscriptionRevision: 3)
+        await #expect(throws: DatasetRevisionPersistence.WriteError.self) {
+            try await DatasetRevisionPersistence.$expectedWriteRevision.withValue(0) {
+                try await fixture.store.addPeriod(draft)
+            }
+        }
+        #expect(try await fixture.store.fetchDetail(for: input.id).subscription == before.subscription)
+        try await fixture.store.addPeriod(draft)
+        let detail = try await fixture.store.fetchDetail(for: input.id)
+        #expect(detail.subscription.periodStart == input.periodStart)
+        #expect(detail.subscription.expiry == later.end)
+        #expect(detail.subscription.revision == 4)
+        #expect(detail.payments.isEmpty)
+        #expect(detail.periods.map(\.start) == [input.periodStart, bridge.start, later.start, separate.start].compactMap { $0 })
+    }
+
+    @Test func upgradeRestoresContinuousDatesOnceAndKeepsIndependentHistory() async throws {
+        let fixture = try makeFixture()
+        let input = makeSubscription()
+        let unrelated = makeSubscription()
+        let history = [19_909, 19_940, 19_970, 20_029, 20_060].map {
+            makePeriod(subscriptionID: input.id, startDay: $0)
+        }
+        try await fixture.store.create([input, unrelated], additionalPeriods: history)
+        let before = try await fixture.store.fetchDetail(for: input.id)
+        let originalRevision = try persistedState(fixture.container).datasetRevision
+        #expect(try await fixture.store.backfillSubscriptionCoverage() == 1)
+        #expect(try await fixture.store.backfillSubscriptionCoverage() == 0)
+        let after = try await fixture.store.fetchDetail(for: input.id)
+        #expect(after.subscription.periodStart == LocalDate(dayNumber: 19_940))
+        #expect(after.subscription.expiry == LocalDate(dayNumber: 20_058))
+        #expect(after.subscription.revision == before.subscription.revision + 1)
+        #expect(after.periods == before.periods)
+        #expect(after.payments == before.payments)
+        #expect(try await fixture.store.fetchDetail(for: unrelated.id).subscription.revision == 1)
+        #expect(try persistedState(fixture.container).datasetRevision == originalRevision + 1)
+    }
+
+    @Test func renewalAfterInterruptionStartsANewSpanWithoutLosingHistory() async throws {
+        let fixture = try makeFixture()
+        let input = makeSubscription()
+        _ = try await fixture.store.create(input)
+        let restart = LocalDate(dayNumber: 20_090)
+        let renewal = SubscriptionRenewalRequest(
+            subscriptionID: input.id, expectedRevision: 1, expectedExpiry: try #require(input.expiry),
+            cycleMonths: 1, quotedMoney: input.money, paymentDate: restart,
+            paymentMoney: input.money, paymentNote: ""
+        )
+        let preview = try await fixture.store.confirmAutomaticRenewal(renewal, referenceDate: restart)
+        let detail = try await fixture.store.fetchDetail(for: input.id)
+        #expect(detail.subscription.periodStart == restart)
+        #expect(detail.subscription.expiry == restart.addingMonths(1)?.addingDays(-1))
+        #expect(detail.periods.first?.start == input.periodStart)
+        #expect(detail.periods.last?.start == restart)
+        #expect(detail.payments.first?.periodEnd == preview.nextExpiry)
+        #expect(detail.payments.first?.periodRecordID == detail.periods.last?.id)
+    }
+
     private struct Fixture {
         let container: ModelContainer
         let store: SubscriptionStore

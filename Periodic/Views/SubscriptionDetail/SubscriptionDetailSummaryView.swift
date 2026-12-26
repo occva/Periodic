@@ -83,6 +83,7 @@ struct SubscriptionDetailSummaryView: View {
         return switch days {
         case ..<0: AppLocalization.format("已过期 %d 天", -days)
         case 0: AppLocalization.string("今天到期")
+        case 1: AppLocalization.string("还有 1 天")
         default: AppLocalization.format("还有 %d 天", days)
         }
     }

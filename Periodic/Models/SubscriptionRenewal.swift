@@ -25,6 +25,7 @@ struct SubscriptionRenewalRequest: Sendable {
     let paymentDate: LocalDate
     let paymentMoney: Money
     let paymentNote: String
+    var expectedNextStart: LocalDate? = nil
 }
 
 struct SubscriptionNonRenewalRequest: Sendable {
@@ -50,10 +51,11 @@ struct SubscriptionRenewalPreview: Equatable, Sendable {
     func currentTermsDescription(style: CurrencyDisplayStyle) -> String {
         let cycle = BillingCycle(rawValue: cycleMonths)?.title ?? AppLocalization.string("自定义")
         let amount = defaultPaymentMoney.displayText(style: style)
-        if sharing?.role == .organizer {
-            return AppLocalization.format("当前方案为 %@，将按订阅总价 %@ 记录实付。", cycle, amount)
-        }
-        return AppLocalization.format("当前方案为 %@，%@。", cycle, amount)
+        let terms = sharing?.role == .organizer
+            ? AppLocalization.format("当前方案为 %@，将按订阅总价 %@ 记录实付。", cycle, amount)
+            : AppLocalization.format("当前方案为 %@，%@。", cycle, amount)
+        let coverage = AppLocalization.format("覆盖 %@ 至 %@", nextStart.displayText, nextExpiry.displayText)
+        return "\(terms)\n\(coverage)"
     }
 
     func currentTermsRequest(paymentDate: LocalDate) -> SubscriptionRenewalRequest {
@@ -65,7 +67,8 @@ struct SubscriptionRenewalPreview: Equatable, Sendable {
             quotedMoney: money,
             paymentDate: paymentDate,
             paymentMoney: defaultPaymentMoney,
-            paymentNote: ""
+            paymentNote: "",
+            expectedNextStart: nextStart
         )
     }
 }
@@ -84,7 +87,7 @@ enum SubscriptionRenewalRule {
         var errorDescription: String? {
             switch self {
             case .unavailable:
-                AppLocalization.string("只有使用中的周期订阅才能确认自动续费。")
+                AppLocalization.string("只有已设置到期日的使用中周期订阅才能续费。")
             case .notDue:
                 AppLocalization.string("尚未到续费确认日期。")
             case .invalidCycle:
@@ -95,6 +98,12 @@ enum SubscriptionRenewalRule {
         }
     }
 
+    static func nextExpiry(start: LocalDate, previousExpiry: LocalDate, cycleMonths: Int) -> LocalDate? {
+        guard let anniversary = start.addingMonths(cycleMonths) else { return nil }
+        // An early manual renewal shares the previous expiry day and extends it by whole months.
+        return start == previousExpiry ? anniversary : anniversary.addingDays(-1)
+    }
+
     static func preview(
         subscription: SubscriptionDTO,
         referenceDate: LocalDate,
@@ -103,18 +112,22 @@ enum SubscriptionRenewalRule {
     ) throws -> SubscriptionRenewalPreview {
         guard subscription.managementState == .active,
               subscription.billingKind == .recurring,
-              subscription.automaticallyRenews,
               let expiry = subscription.expiry else {
             throw RuleError.unavailable
         }
-        guard referenceDate >= expiry else { throw RuleError.notDue }
+        if subscription.automaticallyRenews && referenceDate < expiry { throw RuleError.notDue }
         guard let cycleMonths = requestedCycleMonths ?? subscription.cycleMonths,
               BillingCycle(rawValue: cycleMonths) != nil else {
             throw RuleError.invalidCycle
         }
-        guard let nextStart = expiry.addingDays(1),
-              let followingStart = nextStart.addingMonths(cycleMonths),
-              let nextExpiry = followingStart.addingDays(-1) else {
+        let nextStart: LocalDate
+        if subscription.automaticallyRenews {
+            guard let dayAfterExpiry = expiry.addingDays(1) else { throw RuleError.invalidDate }
+            nextStart = dayAfterExpiry
+        } else {
+            nextStart = max(expiry, referenceDate)
+        }
+        guard let nextExpiry = nextExpiry(start: nextStart, previousExpiry: expiry, cycleMonths: cycleMonths) else {
             throw RuleError.invalidDate
         }
         return SubscriptionRenewalPreview(

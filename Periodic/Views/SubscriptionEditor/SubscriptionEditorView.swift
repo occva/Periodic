@@ -348,6 +348,11 @@ struct SubscriptionEditorView: View {
                 }
 
                 Section(AppLocalization.string("有效期")) {
+                    if billingKind == .recurring {
+                        Text(AppLocalization.string("开始日期为连续订阅的首日，到期日期为连续订阅的最后一天。"))
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                    }
                     Toggle(AppLocalization.string("设置开始日期"), isOn: $hasStartDate)
                     if hasStartDate {
                         DatePicker(AppLocalization.string("开始日期"), selection: $startDate, displayedComponents: .date)
@@ -801,9 +806,9 @@ struct SubscriptionEditorView: View {
 
     private var periodRecordChoiceMessage: String {
         if canAddPendingPeriodRecord {
-            return "当前周期时间已经改变。是否将修改后的周期和当前价格同时保存为一条周期记录？"
+            return AppLocalization.string("是否将填写的日期和报价保存为一条周期记录？相连的周期会合并计算订阅有效期。")
         }
-        return "当前周期缺少开始日期或到期日期，无法形成完整记录。本次可以仅更新当前设置，或返回补充日期。"
+        return AppLocalization.string("订阅缺少开始日期或到期日期。可以仅更新当前设置，或返回补充日期。")
     }
 
     private func shouldAskForPeriodRecord(for input: SubscriptionCreateInput) -> Bool {

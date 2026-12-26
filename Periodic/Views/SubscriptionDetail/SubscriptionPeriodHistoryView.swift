@@ -29,6 +29,13 @@ struct SubscriptionPeriodHistoryView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             historyTable
+                .safeAreaInset(edge: .top, alignment: .leading) {
+                    if let draft, draft.isCreating, draft.kind != .lifetime {
+                        Text(AppLocalization.string("新增相连的周期会扩展订阅有效期，不会自动记录付款。"))
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                    }
+                }
                 .sheet(item: $sharingPeriod) { period in
                     VStack(spacing: 0) {
                         VStack(spacing: 8) {

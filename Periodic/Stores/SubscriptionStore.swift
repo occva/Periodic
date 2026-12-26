@@ -402,6 +402,7 @@ actor SubscriptionStore: ModelActor {
             try validateAssociationGraph(
                 updates: [(subscriptionID: input.id, plan: input.associations)]
             )
+            var coverage: SubscriptionCoverage?
             switch historyPolicy {
             case .currentOnly:
                 if input.billingKind == .lifetime {
@@ -414,6 +415,7 @@ actor SubscriptionStore: ModelActor {
                 guard let period = initialPeriod(for: input, source: .manual) else {
                     throw StoreError.incompletePeriodDates
                 }
+                coverage = try extendedCoverage(for: record, adding: period)
                 try insertPeriod(period)
             }
             try sharingPersistence.set(input.sharing, subscriptionID: input.id, myMoney: input.money)
@@ -424,6 +426,7 @@ actor SubscriptionStore: ModelActor {
                 managementURL: input.managementURL
             )
             record.apply(input)
+            if let coverage { record.setCoverage(coverage) }
         }
     }
 
@@ -443,6 +446,9 @@ actor SubscriptionStore: ModelActor {
                     kind: .manual,
                     period: input.period
                 )
+            }
+            if let coverage = try extendedCoverage(for: subscription, adding: input.period) {
+                subscription.setCoverage(coverage)
             }
             try insertPeriod(input.period)
             if let payment { modelContext.insert(SubscriptionPaymentRecord(input: payment)) }
@@ -738,27 +744,32 @@ actor SubscriptionStore: ModelActor {
                 cycleMonths: request.cycleMonths,
                 money: request.quotedMoney
             )
+            if let expectedStart = request.expectedNextStart, expectedStart != preview.nextStart {
+                throw StoreError.revisionConflict
+            }
             guard request.quotedMoney.minorUnits >= 0 else {
                 throw StoreError.invalidPaymentAmount
             }
-            let periodID = UUID()
-            try insertPeriod(
-                SubscriptionPeriodCreateInput(
-                    id: periodID,
-                    subscriptionID: record.id,
-                    billingKind: .recurring,
-                    cycleMonths: preview.cycleMonths,
-                    start: preview.nextStart,
-                    end: preview.nextExpiry,
-                    money: preview.money,
-                    sharing: preview.sharing,
-                    source: .renewal
-                )
+            let period = SubscriptionPeriodCreateInput(
+                id: UUID(),
+                subscriptionID: record.id,
+                billingKind: .recurring,
+                cycleMonths: preview.cycleMonths,
+                start: preview.nextStart,
+                end: preview.nextExpiry,
+                money: preview.money,
+                sharing: preview.sharing,
+                source: .renewal
             )
+            guard let coverage = try extendedCoverage(for: record, adding: period)
+                ?? SubscriptionCoverage(start: preview.nextStart, end: preview.nextExpiry) else {
+                throw SubscriptionRenewalRule.RuleError.invalidDate
+            }
+            try insertPeriod(period)
             let payment = SubscriptionPaymentCreateInput(
                 id: UUID(),
                 subscriptionID: record.id,
-                periodRecordID: periodID,
+                periodRecordID: period.id,
                 kind: .renewal,
                 paymentDate: request.paymentDate,
                 money: request.paymentMoney,
@@ -769,10 +780,8 @@ actor SubscriptionStore: ModelActor {
             )
             try validate(payment)
             modelContext.insert(SubscriptionPaymentRecord(input: payment))
-            record.applyRenewal(
-                start: preview.nextStart,
-                expiry: preview.nextExpiry
-            )
+            record.setCoverage(coverage)
+            record.markHistoryChanged()
             return preview
         }
     }
@@ -790,6 +799,7 @@ actor SubscriptionStore: ModelActor {
                 throw StoreError.revisionConflict
             }
             let subscription = try makeDTO(record)
+            guard subscription.automaticallyRenews else { throw SubscriptionRenewalRule.RuleError.unavailable }
             _ = try SubscriptionRenewalRule.preview(
                 subscription: subscription,
                 referenceDate: referenceDate

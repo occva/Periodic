@@ -454,7 +454,8 @@
 "查看详情" = "View Details";
 "当前方案为 %@，%@。" = "Current terms: %@, %@.";
 "当前方案为 %@，将按订阅总价 %@ 记录实付。" = "Current terms: %@. The full subscription price of %@ will be recorded as paid.";
-"只有使用中的周期订阅才能确认自动续费。" = "Only active recurring subscriptions can be confirmed as renewed.";
+"续费" = "Renew";
+"只有已设置到期日的使用中周期订阅才能续费。" = "Only active recurring subscriptions with an expiration date can be renewed.";
 "尚未到续费确认日期。" = "This subscription is not due for renewal confirmation yet.";
 "订阅周期无效，无法计算下一周期。" = "The billing cycle is invalid, so the next period cannot be calculated.";
 "无法计算下一周期日期。" = "The next renewal period dates could not be calculated.";
@@ -732,7 +733,16 @@
 
 /* Subscription detail insights */
 "当前周期" = "Current Period";
-"当前订阅没有完整的开始和到期日期。" = "This subscription does not have complete start and expiration dates.";
+"还有 1 天" = "1 day remaining";
+"%@，剩余 %@" = "%1$@, %2$@ remaining";
+"首个周期将于 %@ 开始。" = "The first period starts on %@.";
+"今天没有生效的周期，下一期将于 %@ 开始。" = "No period covers today. The next period starts on %@.";
+"最近一期已于 %@ 结束。" = "The last period ended on %@.";
+"暂无可确定当前周期的记录。" = "No records identify the current period.";
+"新增相连的周期会扩展订阅有效期，不会自动记录付款。" = "Adding a connected period extends the subscription without recording a payment.";
+"开始日期为连续订阅的首日，到期日期为连续订阅的最后一天。" = "Use the first and last days of uninterrupted subscription coverage.";
+"是否将填写的日期和报价保存为一条周期记录？相连的周期会合并计算订阅有效期。" = "Save these dates and the quoted price as a period? Connected periods count toward uninterrupted subscription coverage.";
+"订阅缺少开始日期或到期日期。可以仅更新当前设置，或返回补充日期。" = "The start or expiration date is missing. Update only the subscription settings or go back to add dates.";
 "充足" = "Plenty";
 "紧张" = "Tight";
 "临近到期" = "Expiring Soon";

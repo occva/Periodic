@@ -130,12 +130,14 @@ struct SubscriptionRenewalEditorView: View {
     }
 
     private var periodDescription: String {
-        guard let expiry = preview.nextStart
-            .addingMonths(cycle.rawValue)?
-            .addingDays(-1) else {
+        guard let expiry = SubscriptionRenewalRule.nextExpiry(
+            start: preview.nextStart,
+            previousExpiry: preview.previousExpiry,
+            cycleMonths: cycle.rawValue
+        ) else {
             return AppLocalization.string("日期无法计算")
         }
-        return "\(preview.nextStart.displayText) 至 \(expiry.displayText)"
+        return "\(preview.nextStart.displayText) – \(expiry.displayText)"
     }
 
     private var quotedMoney: Money {
@@ -156,7 +158,8 @@ struct SubscriptionRenewalEditorView: View {
                 quotedMoney: quotedMoney,
                 paymentDate: LocalDate(paymentDate),
                 paymentMoney: money,
-                paymentNote: note.trimmingCharacters(in: .whitespacesAndNewlines)
+                paymentNote: note.trimmingCharacters(in: .whitespacesAndNewlines),
+                expectedNextStart: preview.nextStart
             )
             isSaving = true
             Task { @MainActor in

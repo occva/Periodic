@@ -78,17 +78,23 @@ struct SubscriptionPeriodDraft {
     }
 
     init(subscription: SubscriptionDTO) {
-        let defaultStart = subscription.periodStart?.date() ?? Date()
+        let defaultStart = subscription.periodStart ?? .today
         id = UUID()
         original = nil
         kind = SubscriptionPeriodKind(
             billingKind: subscription.billingKind,
             cycleMonths: subscription.cycleMonths
         )
-        startDate = defaultStart
-        endDate = subscription.billingKind == .lifetime
-            ? LocalDate.defaultLifetimeHistoryEnd.date()
-            : subscription.expiry?.date() ?? defaultStart
+        if subscription.billingKind == .recurring, let expiry = subscription.expiry,
+           let months = subscription.cycleMonths, let nextExpiry = expiry.addingMonths(months) {
+            startDate = expiry.date()
+            endDate = nextExpiry.date()
+        } else {
+            startDate = defaultStart.date()
+            endDate = subscription.billingKind == .lifetime
+                ? LocalDate.defaultLifetimeHistoryEnd.date()
+                : (subscription.expiry ?? defaultStart).date()
+        }
         amountText = subscription.money.inputText
         currency = subscription.money.currency
         sharing = subscription.sharing

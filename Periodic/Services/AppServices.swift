@@ -205,6 +205,7 @@ final class AppServices {
             payments: history.payments,
             recordsInitialPeriods: false
         )
+        _ = try await subscriptionStore.backfillSubscriptionCoverage()
         notifySubscriptionDataChanged()
         #endif
     }
@@ -258,6 +259,13 @@ final class AppServices {
         if !defaults.bool(forKey: backfillKey) {
             _ = try await subscriptionStore.backfillLifetimePeriods()
             defaults.set(true, forKey: backfillKey)
+        }
+        let coverageKey = PreferenceKey.subscriptionCoverageBackfillCompleted(datasetID: datasetID)
+        if !defaults.bool(forKey: coverageKey) {
+            if try await subscriptionStore.backfillSubscriptionCoverage() > 0 {
+                notifySubscriptionDataChanged()
+            }
+            defaults.set(true, forKey: coverageKey)
         }
         await retryPendingIconCleanup()
         await removeOrphanedIcons()

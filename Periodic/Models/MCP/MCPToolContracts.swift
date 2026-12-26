@@ -127,6 +127,13 @@ enum MCPToolContracts {
         case .listTemplateCategories, .listBuiltinCategoryAssignments:
             (readDescription, permission, requiresFull, destructive) =
                 ("Read template categories and built-in category overrides.", [.recordsRead], false, false)
+        case .prepareRenewSubscription:
+            (readDescription, permission, requiresFull, destructive) =
+                ("""
+                Renew an active recurring subscription with native approval. Supply the existing expiry. \
+                Manual renewals extend from that date, or start today if expired. Automatic renewals can only \
+                be confirmed on or after expiry. Adds a period and linked payment and updates subscription dates.
+                """, [.recordsPropose], true, false)
         case .prepareCreatePayment, .prepareUpdatePayment:
             (readDescription, permission, requiresFull, destructive) =
                 ("Prepare a payment mutation for native approval in Periodic.", [.paymentsPropose], true, false)

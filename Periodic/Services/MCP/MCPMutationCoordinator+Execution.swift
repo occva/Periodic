@@ -10,7 +10,8 @@ extension MCPMutationCoordinator {
     func execute(
         tool: MCPToolName,
         payload: MCPStoredMutationPayload,
-        credentialID: UUID
+        credentialID: UUID,
+        approvedRenewal: SubscriptionRenewalRequest?
     ) async throws -> Data {
         let arguments = payload.arguments
         var entityID: UUID?
@@ -92,11 +93,9 @@ extension MCPMutationCoordinator {
             )
             affectedIDs = [id]
         case .prepareRenewSubscription:
-            let id = try arguments.require(arguments.subscriptionID, field: "subscriptionID")
-            let current = try await services.automationQueries.subscription(id: id).subscription
-            let renewal = try makeRenewalInput(arguments, subscription: current)
-            _ = try await services.subscriptionMutations.renew(renewal.request)
-            affectedIDs = [id]
+            let request = try arguments.require(approvedRenewal, field: "renewalRequest")
+            _ = try await services.subscriptionMutations.renew(request)
+            affectedIDs = [request.subscriptionID]
         case .prepareDeleteSubscriptions:
             let ids = try arguments.require(arguments.subscriptionIDs, field: "subscriptionIDs")
             let revisions = try arguments.require(arguments.expectedRevisions, field: "expectedRevisions")

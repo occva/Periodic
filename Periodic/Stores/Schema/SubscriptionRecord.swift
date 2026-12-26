@@ -83,18 +83,6 @@ final class SubscriptionRecord {
         updatedAt = now
     }
 
-    func applyRenewal(
-        start: LocalDate,
-        expiry: LocalDate,
-        now: Date = Date()
-    ) {
-        managementStateRaw = ManagementState.active.rawValue
-        periodStartDay = start.dayNumber
-        expiryDay = expiry.dayNumber
-        revision += 1
-        updatedAt = now
-    }
-
     func applyNonRenewal(now: Date = Date()) {
         automaticallyRenews = false
         revision += 1

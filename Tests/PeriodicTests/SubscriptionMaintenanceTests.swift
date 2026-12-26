@@ -595,6 +595,7 @@ struct SubscriptionMaintenanceTests {
             datasetID: datasetID
         )))
         #expect(defaults.object(forKey: PreferenceKey.completedLifetimePeriodBackfill) == nil)
+        #expect(defaults.bool(forKey: PreferenceKey.subscriptionCoverageBackfillCompleted(datasetID: datasetID)))
         #expect(try await store.fetchPeriods(for: legacyLifetime.id).count == 1)
 
         let copiedLifetime = makeLifetimeInput(name: "Lifetime Copy")

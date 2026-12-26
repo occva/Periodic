@@ -32,6 +32,10 @@ enum PreferenceKey {
     static let mcpClients = "mcpClients"
     static let mcpOAuthRegistrations = "mcpOAuthRegistrations"
 
+    static func subscriptionCoverageBackfillCompleted(datasetID: UUID) -> String {
+        "completedSubscriptionCoverageBackfill." + datasetID.uuidString
+    }
+
     static func lifetimePeriodBackfillCompleted(datasetID: UUID) -> String {
         completedLifetimePeriodBackfill + "." + datasetID.uuidString
     }

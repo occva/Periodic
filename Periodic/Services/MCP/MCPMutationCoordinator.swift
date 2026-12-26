@@ -16,6 +16,7 @@ struct MCPMutationPlan: Sendable {
     let warnings: [String]
     let sourceRevision: Int64?
     let categoryDeletionImpact: TemplateCategoryDeletionImpact?
+    let renewalRequest: SubscriptionRenewalRequest?
 
     init(
         summary: String,
@@ -24,7 +25,8 @@ struct MCPMutationPlan: Sendable {
         impactDetails: [String] = [],
         warnings: [String] = [],
         sourceRevision: Int64?,
-        categoryDeletionImpact: TemplateCategoryDeletionImpact? = nil
+        categoryDeletionImpact: TemplateCategoryDeletionImpact? = nil,
+        renewalRequest: SubscriptionRenewalRequest? = nil
     ) {
         self.summary = summary
         self.beforeDetails = beforeDetails
@@ -33,6 +35,7 @@ struct MCPMutationPlan: Sendable {
         self.warnings = warnings
         self.sourceRevision = sourceRevision
         self.categoryDeletionImpact = categoryDeletionImpact
+        self.renewalRequest = renewalRequest
     }
 }
 
@@ -186,13 +189,14 @@ final class MCPMutationCoordinator {
             throw map(error)
         }
 
+        let currentPlan: MCPMutationPlan
         do {
             let access = try await services.mcpAuthorization.reauthorize(
                 credentialID: operation.credentialID,
                 tool: operation.toolName
             )
             try await validateDatasetRevision(payload.arguments.expectedDatasetRevision)
-            let currentPlan = try await validateAndDescribe(
+            currentPlan = try await validateAndDescribe(
                 tool: operation.toolName,
                 arguments: payload.arguments,
                 context: access,
@@ -233,7 +237,12 @@ final class MCPMutationCoordinator {
             let result = try await DatasetRevisionPersistence.$expectedWriteRevision.withValue(
                 payload.arguments.expectedDatasetRevision
             ) {
-                try await execute(tool: operation.toolName, payload: payload, credentialID: operation.credentialID)
+                try await execute(
+                    tool: operation.toolName,
+                    payload: payload,
+                    credentialID: operation.credentialID,
+                    approvedRenewal: currentPlan.renewalRequest
+                )
             }
             return try await store.commit(id: id, resultData: result)
         } catch {

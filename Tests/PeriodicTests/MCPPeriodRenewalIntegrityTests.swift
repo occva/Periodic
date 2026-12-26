@@ -137,6 +137,74 @@ struct MCPPeriodRenewalIntegrityTests {
         }
     }
 
+    @Test(arguments: [10, -10])
+    func manualRenewalCommitsOnlyTheApprovedPeriodAndPreservesHistory(daysUntilExpiry: Int) async throws {
+        try await withFixture { services, context, token in
+            let today = LocalDate.today
+            let expiry = try #require(today.addingDays(daysUntilExpiry))
+            let subscription = try await createSubscription(services, manualExpiry: expiry)
+            let original = try await services.automationQueries.subscription(id: subscription.id)
+            let start = daysUntilExpiry > 0 ? expiry : today
+            let end = try #require(daysUntilExpiry > 0 ? expiry.addingMonths(3) : today.addingMonths(3)?.addingDays(-1))
+            let operation = try await prepare(
+                .prepareRenewSubscription,
+                arguments: [
+                    "subscriptionID": .string(subscription.id.uuidString), "expectedRevision": "1",
+                    "expiry": .string(expiry.iso8601Text), "cycleMonths": 3,
+                    "amount": "30.00", "currency": "CNY", "paymentAmount": "24.00"
+                ],
+                services: services, context: context, token: token
+            )
+            #expect(operation.afterDetails.contains("新周期：\(start.iso8601Text) 至 \(end.iso8601Text)"))
+            #expect(try await services.automationQueries.subscription(id: subscription.id).periods == original.periods)
+            let approved = try await services.mcpMutations.approve(id: operation.id)
+            #expect(approved.status == .committed)
+            let detail = try await services.automationQueries.subscription(id: subscription.id)
+            #expect(detail.subscription.periodStart == (daysUntilExpiry > 0 ? subscription.periodStart : today))
+            #expect(detail.subscription.expiry == end)
+            #expect(!detail.subscription.automaticallyRenews)
+            #expect(detail.periods.count == 2)
+            #expect(detail.periods.first == original.periods.first)
+            let renewal = try #require(detail.periods.last)
+            #expect(renewal.source == .renewal)
+            #expect(renewal.start == start)
+            #expect(renewal.end == end)
+            #expect(renewal.money == Money(minorUnits: 3_000, currency: .cny))
+            #expect(detail.payments.count == 1)
+            let payment = try #require(detail.payments.first)
+            #expect(payment.periodRecordID == renewal.id)
+            #expect(payment.periodStart == start)
+            #expect(payment.periodEnd == end)
+            #expect(payment.money == Money(minorUnits: 2_400, currency: .cny))
+        }
+    }
+
+    @Test func manualRenewalRejectsDateRolloverAfterApprovalPreview() async throws {
+        try await withFixture { services, context, _ in
+            let today = LocalDate.today
+            let tomorrow = try #require(today.addingDays(1))
+            let subscription = try await createSubscription(services, manualExpiry: today)
+            let plan = try await services.mcpMutations.validateAndDescribe(
+                tool: .prepareRenewSubscription,
+                arguments: mutationArguments([
+                    "idempotencyKey": .string(UUID().uuidString),
+                    "subscriptionID": .string(subscription.id.uuidString), "expectedRevision": 1,
+                    "expiry": .string(today.iso8601Text), "cycleMonths": 1,
+                    "amountMinor": 1_000, "currency": "CNY", "paymentDate": .string(today.iso8601Text)
+                ]),
+                context: context
+            )
+            let approvedRequest = try #require(plan.renewalRequest)
+            await #expect(throws: SubscriptionStore.StoreError.revisionConflict) {
+                try await services.subscriptionMutations.renew(approvedRequest, referenceDate: tomorrow)
+            }
+            let detail = try await services.automationQueries.subscription(id: subscription.id)
+            #expect(detail.subscription.revision == subscription.revision)
+            #expect(detail.periods.count == 1)
+            #expect(detail.payments.isEmpty)
+        }
+    }
+
     @Test(arguments: [false, true])
     func rejectedRenewalReturnsBusinessErrorWithoutCreatingProposal(automaticallyRenews: Bool) async throws {
         try await withFixture { services, context, token in
@@ -145,7 +213,7 @@ struct MCPPeriodRenewalIntegrityTests {
             try await services.subscriptionMutations.create(SubscriptionCreateInput(
                 id: id, name: "Ineligible renewal", symbolName: "calendar",
                 iconResourceName: nil, iconURLString: nil, category: .tools,
-                managementState: .active, billingKind: .recurring,
+                managementState: automaticallyRenews ? .active : .inactive, billingKind: .recurring,
                 periodStart: .today, expiry: expiry, cycleMonths: 1,
                 money: Money(minorUnits: 1_000, currency: .cny), note: "",
                 reminderEnabled: false, automaticallyRenews: automaticallyRenews
@@ -308,15 +376,18 @@ struct MCPPeriodRenewalIntegrityTests {
             #expect(initialPayment.money == Money(minorUnits: 850, currency: .usd))
             #expect(try await services.automationQueries.datasetRevision() == startRevision + 1)
 
+            let end = try #require(today.addingDays(30))
             let next = try await prepare(
                 .prepareCreatePeriod,
                 arguments: [
                     "subscriptionID": .string(subscription.id.uuidString),
                     "expectedSubscriptionRevision": .string(String(subscription.revision)),
                     "billingKind": "recurring", "cycleMonths": 1,
-                    "start": .string(start.iso8601Text), "end": .string(today.iso8601Text), "payment": payment
+                    "start": .string(today.iso8601Text), "end": .string(end.iso8601Text), "payment": payment
                 ], services: services, context: context, token: token
             )
+            #expect(next.impactDetails.contains { $0.contains(start.iso8601Text) && $0.contains(end.iso8601Text) })
+            #expect(try await services.automationQueries.subscription(id: subscription.id).subscription.expiry == today)
             let approved = try await services.mcpMutations.approve(id: next.id)
             #expect(approved.status == .committed)
             let updated = try await services.automationQueries.subscription(id: subscription.id)
@@ -325,6 +396,9 @@ struct MCPPeriodRenewalIntegrityTests {
             #expect(manualPayment.periodRecordID == manualPeriod.id)
             #expect(manualPayment.periodStart == manualPeriod.start)
             #expect(manualPayment.periodEnd == manualPeriod.end)
+            #expect(updated.subscription.periodStart == start)
+            #expect(updated.subscription.expiry == end)
+            #expect(updated.payments.count == 2)
             #expect(updated.subscription.revision == subscription.revision + 1)
             #expect(try await services.automationQueries.datasetRevision() == startRevision + 2)
         }
@@ -338,8 +412,10 @@ struct MCPPeriodRenewalIntegrityTests {
     private func createSubscription(
         _ services: AppServices,
         sharing: SubscriptionSharingRole? = nil,
-        renews: Bool = false
+        renews: Bool = false,
+        manualExpiry: LocalDate? = nil
     ) async throws -> SubscriptionDTO {
+        let expiry = renews ? LocalDate.today : manualExpiry
         let plan = sharing.map { role in
             SubscriptionSharingPlan(
                 role: role,
@@ -351,8 +427,8 @@ struct MCPPeriodRenewalIntegrityTests {
             id: UUID(), name: "Isolated period integrity", symbolName: "calendar",
             iconResourceName: nil, iconURLString: nil, category: .tools,
             managementState: .active, billingKind: .recurring,
-            periodStart: renews ? LocalDate.today.addingMonths(-1) : nil,
-            expiry: renews ? .today : nil, cycleMonths: 1,
+            periodStart: expiry?.addingDays(-29),
+            expiry: expiry, cycleMonths: 1,
             money: Money(minorUnits: 1_000, currency: .cny), sharing: plan,
             note: "", reminderEnabled: false, automaticallyRenews: renews
         )

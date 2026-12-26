@@ -24,6 +24,10 @@ struct SubscriptionSharingPeriodEditor: View {
                     }
                 }
                 .datePickerStyle(.field)
+                if draft.isCreating, draft.period.kind != .lifetime {
+                    Text(AppLocalization.string("新增相连的周期会扩展订阅有效期，不会自动记录付款。"))
+                        .foregroundStyle(.secondary)
+                }
             }
 
             SubscriptionSharingEditorSection(

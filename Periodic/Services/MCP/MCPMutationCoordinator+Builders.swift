@@ -174,7 +174,8 @@ extension MCPMutationCoordinator {
             quotedMoney: preview.money,
             paymentDate: paymentDate,
             paymentMoney: paymentMoney,
-            paymentNote: paymentNote
+            paymentNote: paymentNote,
+            expectedNextStart: preview.nextStart
         ))
     }
 
@@ -345,7 +346,10 @@ extension MCPMutationCoordinator {
         return result
     }
 
-    func subscriptionDetails(_ input: SubscriptionCreateInput) -> [MCPPreviewDetail] {
+    func subscriptionDetails(
+        _ input: SubscriptionCreateInput,
+        coverage: SubscriptionCoverage? = nil
+    ) -> [MCPPreviewDetail] {
         let reminder = reminderDescription(
             enabled: input.reminderEnabled,
             advanceDays: input.reminderAdvanceDays,
@@ -362,8 +366,8 @@ extension MCPMutationCoordinator {
             "周期月数：\(input.cycleMonths.map(String.init) ?? "无")",
             "金额：\(input.money.displayText)",
             "状态：\(input.managementState.title)",
-            "开始日：\(input.periodStart?.iso8601Text ?? "无")",
-            "到期日：\(input.expiry?.iso8601Text ?? "无")",
+            "开始日：\((coverage?.start ?? input.periodStart)?.iso8601Text ?? "无")",
+            "到期日：\((coverage?.end ?? input.expiry)?.iso8601Text ?? "无")",
             "拼车：\(sharingDescription(input.sharing))",
             "提醒：\(reminder)",
             "自动续费确认：\(input.automaticallyRenews ? "开启" : "关闭")",
