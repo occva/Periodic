@@ -7,6 +7,7 @@ struct ContentView: View {
     }
 
     @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
+    @Environment(\.appearsActive) private var appearsActive
     @SceneStorage("window.instanceID") private var windowIDText = UUID().uuidString
     @SceneStorage("window.sidebarVisible") private var sidebarVisible = true
     @State private var destinationID: String
@@ -94,6 +95,7 @@ struct ContentView: View {
             }
             .padding()
         }
+        .focusedSceneValue(\.sidebarSelection, appearsActive ? selection : nil)
         .focusedSceneValue(
             \.createSubscriptionAction,
             CreateSubscriptionAction {

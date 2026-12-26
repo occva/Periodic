@@ -6,6 +6,7 @@ struct AppCommands: Commands {
     @Environment(\.openWindow) private var openWindow
     @Environment(\.openSettings) private var openSettings
     @FocusedValue(\.createSubscriptionAction) private var createSubscription
+    @FocusedValue(\.sidebarSelection) private var sidebarSelection
 
     var body: some Commands {
         CommandGroup(replacing: .appInfo) {
@@ -49,6 +50,21 @@ struct AppCommands: Commands {
                 NSApplication.shared.terminate(nil)
             }
             .keyboardShortcut("q", modifiers: .command)
+        }
+        CommandGroup(before: .sidebar) {
+            ForEach(SidebarShortcut.all, id: \.destination) { shortcut in
+                let destination = shortcut.destination
+                Toggle(
+                    AppLocalization.string(destination.titleKey, language: language),
+                    isOn: Binding(
+                        get: { sidebarSelection?.wrappedValue == destination },
+                        set: { if $0 { sidebarSelection?.wrappedValue = destination } }
+                    )
+                )
+                .keyboardShortcut(KeyEquivalent(shortcut.key), modifiers: .command)
+                .disabled(sidebarSelection == nil)
+            }
+            Divider()
         }
         CommandGroup(replacing: .newItem) {
             Button("新建订阅") {
