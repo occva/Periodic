@@ -69,6 +69,75 @@ struct PaymentActivityAnalyticsTests {
         #expect(snapshot.items(on: try LocalDate(iso8601Text: "2026-11-20")).first?.subscriptionName == "Media")
     }
 
+    @Test func monthStartsWithOnlyRecordedPaymentsEvenWhenRenewalIsDueToday() throws {
+        let today = try LocalDate(iso8601Text: "2027-01-01")
+        let plan = subscription(
+            id: UUID(), name: "Annual", category: .tools, expiry: today, cycleMonths: 12,
+            money: Money(minorUnits: 120_000, currency: .cny), automaticallyRenews: true
+        )
+        let snapshot = PaymentActivitySnapshot(
+            subscriptions: [plan],
+            payments: SubscriptionHistoryLoadResult(items: [], invalidRecordIDs: []),
+            referenceDate: today
+        )
+        #expect(snapshot.renewalForecasts(on: today).count == 1)
+        #expect(snapshot.monthToDateSpending.paymentCount == 0)
+        #expect(snapshot.monthToDateSpending.total(in: .cny, using: nil) == 0)
+
+        let recorded = PaymentActivitySnapshot(
+            subscriptions: [plan],
+            payments: SubscriptionHistoryLoadResult(items: [
+                payment(subscriptionID: plan.id, date: today, money: plan.money, kind: .renewal),
+            ], invalidRecordIDs: []),
+            referenceDate: today
+        )
+        #expect(recorded.monthToDateSpending.paymentCount == 1)
+        #expect(recorded.monthToDateSpending.total(in: .cny, using: nil) == 1_200)
+    }
+
+    @Test func spendingUsesPaymentSnapshotsFromFirstDayThroughTodayAcrossCurrencies() throws {
+        let today = try LocalDate(iso8601Text: "2027-01-15")
+        let plan = subscription(id: UUID(), name: "Paused", category: .media, managementState: .inactive)
+        func entry(_ day: String, _ minorUnits: Int64, _ currency: CurrencyCode) throws -> SubscriptionPaymentDTO {
+            payment(
+                subscriptionID: plan.id, date: try LocalDate(iso8601Text: day),
+                money: Money(minorUnits: minorUnits, currency: currency)
+            )
+        }
+        let records = try [
+            entry("2026-01-01", 100, .jpy), entry("2026-12-31", 500, .jpy),
+            entry("2027-01-01", 123, .cny), entry("2027-01-15", 200, .usd),
+            entry("2027-01-16", 500, .jpy), entry("2027-02-01", 500, .jpy),
+        ]
+        let spending = PaymentActivitySnapshot(
+            subscriptions: [plan],
+            payments: SubscriptionHistoryLoadResult(items: records, invalidRecordIDs: []),
+            referenceDate: today
+        ).monthToDateSpending
+        #expect(spending.paymentCount == 2)
+        #expect(spending.currencies == [.cny, .usd])
+        #expect(spending.total(in: .cny, using: exchangeRateQuote()) == nil)
+        let quote = exchangeRateQuote(rates: [.cny: 1, .usd: Decimal(1) / 8])
+        #expect(spending.total(in: .cny, using: quote) == Decimal(1_723) / 100)
+        #expect(spending.total(in: .usd, using: quote) == nil)
+    }
+
+    @Test func zeroPaymentOnLeapDayStillCountsAsRecorded() throws {
+        let today = try LocalDate(iso8601Text: "2028-02-29")
+        let plan = subscription(id: UUID(), name: "Free", category: .tools)
+        let spending = PaymentActivitySnapshot(
+            subscriptions: [plan],
+            payments: SubscriptionHistoryLoadResult(items: [
+                payment(subscriptionID: plan.id, date: today, money: Money(minorUnits: 0, currency: .jpy)),
+            ], invalidRecordIDs: []),
+            referenceDate: today
+        ).monthToDateSpending
+        #expect(spending.paymentCount == 1)
+        #expect(spending.currencies.isEmpty)
+        #expect(spending.total(in: .jpy, using: nil) == 0)
+        #expect(spending.total(in: .cny, using: nil) == 0)
+    }
+
     @Test func reportSeriesFillsEmptyMonthsAndOrdersCategoryAmounts() throws {
         let tool = subscription(id: UUID(), name: "Tool", category: .tools)
         let media = subscription(id: UUID(), name: "Media", category: .media)

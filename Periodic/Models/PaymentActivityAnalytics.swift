@@ -224,6 +224,7 @@ struct PaymentActivitySnapshot: Sendable {
 
     let items: [PaymentActivityItem]
     let itemsByDate: [LocalDate: [PaymentActivityItem]]
+    let monthToDateSpending: MonthToDateSpending
     let invalidRecordCount: Int
     let referenceDate: LocalDate
     let renewalForecasts: [RenewalForecastItem]
@@ -298,6 +299,10 @@ struct PaymentActivitySnapshot: Sendable {
         itemsByMonth = Dictionary(grouping: sortedItems) {
             CalendarMonth(containing: $0.paymentDate)
         }
+        monthToDateSpending = MonthToDateSpending(
+            payments: itemsByMonth[CalendarMonth(containing: referenceDate)] ?? [],
+            through: referenceDate
+        )
         itemsByYear = Dictionary(grouping: sortedItems, by: { $0.paymentDate.year })
         self.invalidRecordCount = invalidRecordCount
         self.referenceDate = referenceDate
@@ -841,6 +846,37 @@ struct PaymentActivitySnapshot: Sendable {
         if lhs.paymentDate != rhs.paymentDate { return lhs.paymentDate > rhs.paymentDate }
         if lhs.createdAt != rhs.createdAt { return lhs.createdAt > rhs.createdAt }
         return lhs.id.uuidString < rhs.id.uuidString
+    }
+}
+
+struct MonthToDateSpending: Sendable {
+    let paymentCount: Int
+    private let amounts: [CurrencyCode: Decimal]
+
+    fileprivate init(payments: [PaymentActivityItem], through referenceDate: LocalDate) {
+        // The month index is sorted newest first and can include future-dated entries.
+        let recorded = payments.drop { $0.paymentDate > referenceDate }
+        paymentCount = recorded.count
+        amounts = recorded.reduce(into: [:]) { totals, payment in
+            guard payment.money.minorUnits != 0 else { return }
+            totals[payment.money.currency, default: .zero] += payment.money.decimalValue
+        }
+    }
+
+    var currencies: Set<CurrencyCode> { Set(amounts.keys) }
+
+    func total(in baseCurrency: CurrencyCode, using quote: ExchangeRateQuote?) -> Decimal? {
+        var total = Decimal.zero
+        for (currency, amount) in amounts {
+            if currency == baseCurrency {
+                total += amount
+            } else {
+                guard let quote, quote.baseCurrency == baseCurrency,
+                      let converted = quote.converting(amount, from: currency) else { return nil }
+                total += converted
+            }
+        }
+        return total
     }
 }
 

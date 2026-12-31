@@ -17,17 +17,6 @@ struct ExchangeRateQuote: Codable, Equatable, Sendable {
         return amount / rate
     }
 
-    func monthlyTotal(forecasts: [CurrencyForecast]) -> Decimal? {
-        var total = Decimal.zero
-        for forecast in forecasts {
-            guard let converted = converting(forecast.monthly, from: forecast.currency) else {
-                return nil
-            }
-            total += converted
-        }
-        return total
-    }
-
     func monthlyBreakdown(forecasts: [CurrencyForecast]) -> MonthlyForecastBreakdown? {
         var amounts = [CurrencyCode: Decimal](minimumCapacity: forecasts.count)
         var total = Decimal.zero

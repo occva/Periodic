@@ -2,7 +2,7 @@ import SwiftUI
 
 private enum PaymentTimelineStyle {
     static let eventDayLabelOffsetY: CGFloat = 18
-    static let monthLabelEventOffsetX: CGFloat = -36
+    static let monthTickHeight: CGFloat = 10
     static let connectorWidth: CGFloat = 1
     static let todayConnectorWidth: CGFloat = 2
     static let markerDiameter: CGFloat = 7
@@ -160,8 +160,10 @@ private struct PaymentEventTimelineTrack: View {
                     ForEach(layout.dates[indices], id: \.dayNumber) { date in
                         let columnWidth = layout.columnWidth(for: date)
                         let placements = layout.placementsByDate[date] ?? []
+                        let month = layout.monthMarker(for: date)
                         dayColumn(
                             date,
+                            month: month,
                             placements: placements,
                             geometry: geometry,
                             columnWidth: columnWidth
@@ -171,7 +173,7 @@ private struct PaymentEventTimelineTrack: View {
                             height: geometry.containerHeight,
                             alignment: .topLeading
                         )
-                        .zIndex(date == hoveredDate ? 1_000 : 0)
+                        .zIndex(date == hoveredDate ? 1_000 : (month == nil ? 0 : 1))
                     }
                     Spacer(minLength: 0)
                         .frame(width: max(0, layout.contentWidth - trailingPosition))
@@ -208,12 +210,12 @@ private struct PaymentEventTimelineTrack: View {
 
     private func dayColumn(
         _ date: LocalDate,
+        month: CalendarMonth?,
         placements: [PaymentTimelinePlacement],
         geometry: PaymentTimelineTrackGeometry,
         columnWidth: CGFloat
     ) -> some View {
         let maximumLevel = max(0, placements.count - 1)
-        let hasEvents = !placements.isEmpty
         return ZStack(alignment: .topLeading) {
             axisTick(date, axisY: geometry.axisY, columnWidth: columnWidth)
             if let side = placements.first?.side {
@@ -224,12 +226,9 @@ private struct PaymentEventTimelineTrack: View {
                 )
                 eventDayLabel(date, axisY: geometry.axisY)
             }
-            if date.day == 1, abs(date.dayNumber - referenceDate.dayNumber) > 5 {
-                monthLabel(
-                    date,
-                    axisY: geometry.axisY,
-                    hasEvents: hasEvents
-                )
+            if let month {
+                monthLabel(month, alignment: monthLabelAlignment(for: date), axisY: geometry.axisY)
+                    .zIndex(2)
             }
             ForEach(placements) { placement in
                 eventButton(
@@ -330,21 +329,35 @@ private struct PaymentEventTimelineTrack: View {
             .accessibilityHidden(true)
     }
 
-    private func monthLabel(
-        _ date: LocalDate,
-        axisY: CGFloat,
-        hasEvents: Bool
-    ) -> some View {
-        Text(monthText(date))
-            .font(.caption.weight(.semibold))
-            .foregroundStyle(.secondary)
-            .fixedSize()
-            .frame(width: 0, alignment: .center)
-            .offset(
-                x: hasEvents ? PaymentTimelineStyle.monthLabelEventOffsetX : 0,
-                y: axisY + PaymentTimelineStyle.eventDayLabelOffsetY
-            )
-            .zIndex(2)
+    private func monthLabel(_ month: CalendarMonth, alignment: Alignment, axisY: CGFloat) -> some View {
+        let tickHeight = PaymentTimelineStyle.monthTickHeight
+        let markerRadius = PaymentTimelineStyle.markerDiameter / 2
+        return ZStack(alignment: .bottom) {
+            Rectangle()
+                .fill(.secondary.opacity(0.5))
+                .frame(width: 1, height: tickHeight - markerRadius)
+                .padding(.bottom, markerRadius)
+                .accessibilityHidden(true)
+            Text(month.title)
+                .font(.caption.weight(month.month == 1 ? .semibold : .regular))
+                .foregroundStyle(.secondary)
+                .monospacedDigit()
+                .fixedSize()
+                .padding(.horizontal, 3)
+                .background(.background)
+                .frame(width: 0, alignment: alignment)
+                .padding(.bottom, tickHeight + 2)
+        }
+        .frame(width: 0, height: axisY, alignment: .bottom)
+        .allowsHitTesting(false)
+    }
+
+    private func monthLabelAlignment(for date: LocalDate) -> Alignment {
+        let x = layout.columnPosition(for: date)
+        let edgeInset = PaymentEventTimelineLayout.minimumEventColumnDistance
+        if x < edgeInset { return .leading }
+        if layout.contentWidth - x < edgeInset { return .trailing }
+        return .center
     }
 
     private func eventButton(
@@ -429,13 +442,6 @@ private struct PaymentEventTimelineTrack: View {
         .allowsHitTesting(false)
     }
 
-    private func monthText(_ date: LocalDate) -> String {
-        let format = date.month == 1
-            ? Date.FormatStyle.dateTime.year().month(.abbreviated)
-            : Date.FormatStyle.dateTime.month(.abbreviated)
-        return date.date().formatted(format.locale(AppLocalization.activeLocale))
-    }
-
 }
 
 private struct PaymentTimelineEventButton: View {
@@ -507,6 +513,7 @@ private struct PaymentTimelineEventButton: View {
 
     private var accessibilityValue: String {
         [
+            placement.event.date.displayText,
             placement.event.money.displayText,
             placement.event.compactPeriodText ?? AppLocalization.string("周期未记录"),
         ].joined(separator: "，")

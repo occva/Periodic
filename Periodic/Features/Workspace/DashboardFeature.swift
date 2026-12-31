@@ -2,8 +2,19 @@ import Foundation
 import Observation
 
 @MainActor
-@Observable
 final class DashboardFeature {
+    let spendingRates = DashboardExchangeRates()
+    let categoryRates = DashboardExchangeRates()
+
+    func cancelPendingWork() {
+        spendingRates.cancelPendingWork()
+        categoryRates.cancelPendingWork()
+    }
+}
+
+@MainActor
+@Observable
+final class DashboardExchangeRates {
     private(set) var exchangeRateQuote: ExchangeRateQuote?
     private(set) var exchangeRateError: PresentedError?
     private var loadedRequest: DashboardExchangeRateRequest?
@@ -20,6 +31,7 @@ final class DashboardFeature {
         guard !Task.isCancelled else { return }
         quoteTask.cancel()
         guard loadedRequest != request else { return }
+        exchangeRateError = nil
 
         let currencies = request.currencies
         guard !currencies.isEmpty else {

@@ -22,6 +22,11 @@ final class PaymentActivityFeature {
     private let reportTask = WorkspaceForegroundTask<PaymentReportSnapshot>()
     private let timelineTask = WorkspaceForegroundTask<PaymentEventTimelineLayout>()
 
+    func monthToDateSpending(for request: PaymentActivityLoadRequest) -> MonthToDateSpending? {
+        guard loadedRequest == request, !isLoading, error == nil else { return nil }
+        return snapshot.monthToDateSpending
+    }
+
     func loadRequest(
         using services: AppServices,
         referenceDate: LocalDate

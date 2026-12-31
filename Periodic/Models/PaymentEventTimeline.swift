@@ -168,6 +168,11 @@ struct PaymentEventTimelineLayout: Equatable, Sendable {
         max(1, end.dayNumber - start.dayNumber + 1)
     }
 
+    func monthMarker(for date: LocalDate) -> CalendarMonth? {
+        guard date.day == 1 else { return nil }
+        return CalendarMonth(containing: date)
+    }
+
     func columnWidth(for date: LocalDate) -> CGFloat {
         let index = date.dayNumber - start.dayNumber
         guard columnWidths.indices.contains(index) else { return Self.dayWidth }

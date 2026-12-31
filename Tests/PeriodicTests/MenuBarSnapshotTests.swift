@@ -68,11 +68,8 @@ struct MenuBarSnapshotTests {
             isStale: false,
             source: .frankfurter
         )
-        let total = quote.monthlyTotal(forecasts: forecasts)
-
         let breakdown = quote.monthlyBreakdown(forecasts: forecasts)
-        #expect(total == 441)
-        #expect(breakdown?.total == total)
+        #expect(breakdown?.total == 441)
         #expect(breakdown?.share(for: .cny) == Decimal(141) / 441)
         #expect(breakdown?.share(for: .usd) == Decimal(300) / 441)
         #expect(forecasts.map(\.currency) == [.cny, .usd])
@@ -91,7 +88,6 @@ struct MenuBarSnapshotTests {
             CurrencyForecast(currency: .usd, monthly: 10, annual: 120, itemCount: 1),
         ]
 
-        #expect(quote.monthlyTotal(forecasts: forecasts) == nil)
         #expect(quote.monthlyBreakdown(forecasts: forecasts) == nil)
     }
 

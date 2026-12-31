@@ -99,6 +99,37 @@ struct WorkspaceFeatureCacheTests {
         #expect(await store.fullSubscriptionReadCount == 3)
     }
 
+    @Test func dashboardOnNewYearsDayMatchesCalendarPaymentsWithRenewalsDue() async throws {
+        let date = try LocalDate(iso8601Text: "2027-01-01")
+        let services = AppServices(inMemory: true)
+        let store = try #require(services.subscriptionStore)
+        let inputs = DevelopmentSubscriptionDataset.make(referenceDate: date)
+        let history = DevelopmentSubscriptionDataset.makeHistory(for: inputs, referenceDate: date)
+        try await store.create(
+            inputs,
+            additionalPeriods: history.periods,
+            payments: history.payments,
+            recordsInitialPeriods: false
+        )
+        let feature = PaymentActivityFeature()
+        let request = feature.loadRequest(using: services, referenceDate: date)
+        await feature.load(using: services, request: request)
+        let actual = feature.snapshot.items(on: date)
+        #expect(!actual.isEmpty)
+        #expect(!feature.snapshot.renewalForecasts(on: date).isEmpty)
+        let spending = try #require(feature.monthToDateSpending(for: request))
+        let quote = ExchangeRateQuote(
+            baseCurrency: .cny, date: date.displayText,
+            ratesPerBaseUnit: [.cny: 1, .usd: Decimal(1) / 8, .jpy: 20, .kwd: Decimal(1) / 25],
+            isStale: false, source: .frankfurter
+        )
+        let expected = try actual.reduce(Decimal.zero) { total, item in
+            total + (try #require(quote.converting(item.money.decimalValue, from: item.money.currency)))
+        }
+        #expect(spending.paymentCount == actual.count)
+        #expect(spending.total(in: .cny, using: quote) == expected)
+    }
+
     @Test func paymentActivityCacheInvalidatesWhenReferenceDateChanges() async throws {
         let services = AppServices(inMemory: true)
         let feature = PaymentActivityFeature()
@@ -108,6 +139,8 @@ struct WorkspaceFeatureCacheTests {
         await feature.load(using: services, referenceDate: firstDate)
         let firstRevision = feature.snapshotRevision
         #expect(feature.snapshot.referenceDate == firstDate)
+        let request = feature.loadRequest(using: services, referenceDate: secondDate)
+        #expect(feature.monthToDateSpending(for: request) == nil)
         _ = try await feature.timelineLayout(subscriptionIDs: [], referenceDate: firstDate)
         #expect(feature.cachedTimelineLayout(subscriptionIDs: [], referenceDate: firstDate) != nil)
         #expect(feature.cachedTimelineLayout(subscriptionIDs: [], referenceDate: secondDate) == nil)
@@ -115,6 +148,7 @@ struct WorkspaceFeatureCacheTests {
         await feature.load(using: services, referenceDate: secondDate)
 
         #expect(feature.snapshot.referenceDate == secondDate)
+        #expect(feature.monthToDateSpending(for: request)?.paymentCount == 0)
         #expect(feature.snapshotRevision == firstRevision + 1)
         #expect(feature.cachedTimelineLayout(subscriptionIDs: [], referenceDate: firstDate) == nil)
     }
@@ -187,7 +221,7 @@ struct WorkspaceFeatureCacheTests {
     }
 
     @Test func dashboardExchangeRateCacheInvalidatesWhenReferenceDateChanges() async throws {
-        let feature = DashboardFeature()
+        let feature = DashboardExchangeRates()
         let client = FrankfurterExchangeRateClient()
         let firstDate = try #require(LocalDate.today.addingDays(-1))
         let secondDate = LocalDate.today
@@ -213,7 +247,7 @@ struct WorkspaceFeatureCacheTests {
     }
 
     @Test func cancelledDashboardLoadDoesNotPublishSharedQuote() async throws {
-        let feature = DashboardFeature()
+        let feature = DashboardExchangeRates()
         let (started, start) = AsyncStream<Void>.makeStream()
         let (blocked, release) = AsyncStream<Void>.makeStream()
         let client = FrankfurterExchangeRateClient(cacheURL: nil) { _ in

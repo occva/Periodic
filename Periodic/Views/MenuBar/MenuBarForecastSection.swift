@@ -16,7 +16,7 @@ struct MenuBarForecastSection: View {
 
             if let quote, let breakdown {
                 let total = Money.display(breakdown.total, currency: quote.baseCurrency, style: currencyDisplayStyle)
-                Text(AppLocalization.format("本月花费约 %@", total))
+                Text(AppLocalization.format("月均约 %@", total))
                     .help(quote.disclosure)
             } else if isLoading {
                 Text("正在更新汇率…")

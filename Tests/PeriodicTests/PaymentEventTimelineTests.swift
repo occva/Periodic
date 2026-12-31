@@ -188,6 +188,21 @@ struct PaymentEventTimelineTests {
         #expect(layout.dates[expandedIndices].contains(referenceDate))
     }
 
+    @Test func newYearViewportIncludesEachMonthBoundaryAlongsideDenseEvents() throws {
+        let newYear = try LocalDate(iso8601Text: "2027-01-01")
+        let december = try LocalDate(iso8601Text: "2026-12-01")
+        let february = try LocalDate(iso8601Text: "2027-02-01")
+        let events = try (-2...2).map { offset in
+            event(id: String(offset), date: try #require(newYear.addingDays(offset)))
+        }
+        let layout = PaymentEventTimelineLayout(events: events, referenceDate: newYear)
+        let offset = layout.centeredScrollOffset(for: newYear, viewportWidth: 1_000, padding: 24)
+        let indices = layout.visibleDateIndices(contentOffset: offset - 24, viewportWidth: 1_000, overscan: 0)
+        let boundaries = layout.dates[indices].compactMap { layout.monthMarker(for: $0)?.firstDay }
+        #expect(boundaries == [december, newYear, february])
+        #expect(layout.placementsByDate[newYear]?.first?.event.id == "0")
+    }
+
     @Test func viewportColumnsClampOverscrollAndKeepBothTimelineEdgesReachable() throws {
         let referenceDate = try LocalDate(iso8601Text: "2026-11-27")
         let layout = PaymentEventTimelineLayout(events: [], referenceDate: referenceDate)

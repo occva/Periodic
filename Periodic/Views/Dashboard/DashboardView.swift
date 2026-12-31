@@ -11,7 +11,7 @@ struct DashboardView: View {
     @State private var forecastTooltipTask: Task<Void, Never>?
 
     private var analytics: SubscriptionAnalytics { session.analytics }
-    private var feature: DashboardFeature { session.dashboard }
+    private var categoryRates: DashboardExchangeRates { session.dashboard.categoryRates }
 
     var body: some View {
         ScrollView {
@@ -81,12 +81,13 @@ struct DashboardView: View {
                     valueAccessibilityIdentifier: "dashboard-active-count",
                     action: { session.presentDashboardMetricList(.effective) }
                 )
-                SummaryMetricCard(
-                    title: "本月预估",
-                    value: monthlyForecastText,
-                    symbol: "banknote"
+                DashboardSpendingCard(
+                    payments: session.paymentActivity,
+                    rates: session.dashboard.spendingRates,
+                    referenceDate: session.referenceDate,
+                    baseCurrency: baseCurrency,
+                    refreshRevision: session.exchangeRateRefreshRevision
                 )
-                .help(monthlyForecastHelp)
                 SummaryMetricCard(
                     title: "已过期",
                     value: "\(analytics.expiredCount)",
@@ -415,22 +416,6 @@ struct DashboardView: View {
         }
     }
 
-    private var monthlyForecastText: String {
-        guard let total = feature.exchangeRateQuote?.monthlyTotal(forecasts: currencyForecasts) else {
-            return "—"
-        }
-        return String(
-            format: AppLocalization.string("约 %@"),
-            Money.display(total, currency: baseCurrency, style: currencyDisplayStyle)
-        )
-    }
-
-    private var monthlyForecastHelp: String {
-        feature.exchangeRateQuote?.disclosure
-            ?? feature.exchangeRateError?.message
-            ?? AppLocalization.string("暂无费用数据")
-    }
-
     private var categoryForecastGroups: [CategoryForecastGroup] {
         analytics.categoryForecastGroups
     }
@@ -456,7 +441,8 @@ struct DashboardView: View {
                 style: currencyDisplayStyle
             )
         }
-        guard let total = feature.exchangeRateQuote?.annualTotal(forecasts: group.forecasts) else {
+        guard let quote = categoryRates.exchangeRateQuote, quote.baseCurrency == baseCurrency,
+              let total = quote.annualTotal(forecasts: group.forecasts) else {
             return AppLocalization.string("约值暂不可用")
         }
         return AppLocalization.format(
@@ -467,15 +453,15 @@ struct DashboardView: View {
 
     private func categoryHelp(for group: CategoryForecastGroup) -> String {
         guard group.forecasts.count > 1 else { return "展开查看原币种金额" }
-        if let quote = feature.exchangeRateQuote {
+        if let quote = categoryRates.exchangeRateQuote, quote.baseCurrency == baseCurrency {
             return "\(quote.disclosure) 展开后仍显示各订阅原币种金额。"
         }
-        return feature.exchangeRateError?.message ?? "汇率暂不可用；展开后仍可查看原币种金额。"
+        return categoryRates.exchangeRateError?.message ?? "汇率暂不可用；展开后仍可查看原币种金额。"
     }
 
     @MainActor
     private func loadCategoryExchangeRates() async {
-        await feature.loadExchangeRates(
+        await categoryRates.loadExchangeRates(
             using: services.exchangeRates,
             request: categoryExchangeRateRequest
         )
